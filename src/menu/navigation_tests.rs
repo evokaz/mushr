@@ -178,13 +178,15 @@ fn nested_form_returns_to_appearance_and_keeps_settings_parent() {
 fn unchanged_edits_and_results_return_to_their_origin() {
     let (mut app, _rx, root) = test_app();
     profiles::manage(&app.store, "world add Town localhost 4201").unwrap();
-    app.menu("Settings");
+    app.menu("Worlds");
     open_form(&mut app, "Edit world");
     for key in ["enter", "up", "enter"] {
         app.key(action(key)).unwrap();
     }
     assert_eq!(app.notice, "No changes");
-    assert_eq!(app.overlay.as_ref().unwrap().title, "Settings");
+    assert_eq!(app.overlay.as_ref().unwrap().title, "Worlds");
+    app.key(action("esc")).unwrap();
+    app.menu("Settings");
     open_form(&mut app, "Show settings");
     for key in ["right", "tab", "enter"] {
         app.key(action(key)).unwrap();
@@ -237,5 +239,56 @@ fn character_login_selector_shows_only_relevant_fields() {
     assert_eq!(c.login.mode, Some(mushr::config::LoginMode::Prompts));
     assert_eq!(c.login.username_prompt.as_deref(), Some("Account:"));
     assert_eq!(c.login.password_prompt.as_deref(), Some("Code:"));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn profile_actions_live_in_worlds_and_configuration_in_settings() {
+    let (mut app, _rx, root) = test_app();
+    app.menu("Worlds");
+    let items = &app.overlay.as_ref().unwrap().items;
+    let profile_actions = [
+        "List worlds",
+        "Add world",
+        "Edit world",
+        "Delete world",
+        "List characters",
+        "Add character",
+        "Edit character",
+        "Delete character",
+    ];
+    for label in profile_actions {
+        assert!(
+            items
+                .iter()
+                .any(|(name, choice)| name == label && matches!(choice, Choice::Form(_, _))),
+            "{label}"
+        );
+    }
+    assert!(
+        !items
+            .iter()
+            .any(|(name, _)| name == "Set character password")
+    );
+
+    app.menu("Settings");
+    let items = &app.overlay.as_ref().unwrap().items;
+    for label in [
+        "Connection protocols",
+        "Appearance",
+        "Keyboard shortcuts",
+        "Bind shortcut",
+        "Show settings",
+        "Logging settings",
+        "History settings",
+    ] {
+        assert!(items.iter().any(|(name, _)| name == label), "{label}");
+    }
+    for label in profile_actions
+        .into_iter()
+        .chain(["Set character password"])
+    {
+        assert!(!items.iter().any(|(name, _)| name == label), "{label}");
+    }
     std::fs::remove_dir_all(root).unwrap();
 }

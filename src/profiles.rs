@@ -834,7 +834,8 @@ impl Player {
             let mode = profile.login_mode();
             if !matches!(mode, SavedLoginMode::Manual) && credential.is_none() {
                 return Err(
-                    "Missing password. Use Set character password before auto-login".into(),
+                    "Missing password. Use Edit character to set a password before auto-login"
+                        .into(),
                 );
             }
             match mode {

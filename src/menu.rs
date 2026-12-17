@@ -121,15 +121,19 @@ impl App {
         use Choice::*;
         let mut items: Items = vec![];
         let action = |s: &str| Action(s.into());
+        // Keep the standalone password form available through slash commands.
+        let profile_items = profiles::MENU
+            .iter()
+            .filter(|(_, template)| !template.starts_with("character password "))
+            .filter(|(_, template)| name != "Settings" || template.starts_with("settings "))
+            .map(|&(label, template)| (label.into(), Form(label, template)));
         match name {
             "Worlds" => {
                 items.push(("Quick connect".into(), action("quick")));
                 for (i, (label, _)) in profiles::list(&self.store).iter().enumerate() {
                     items.push((label.clone(), Connect(i)))
                 }
-                for &(l, c) in profiles::MENU {
-                    items.push((l.into(), Form(l, c)))
-                }
+                items.extend(profile_items);
             }
             "Connections" => {
                 for (i, s) in self.sessions.iter().enumerate() {
@@ -168,9 +172,7 @@ impl App {
                 for &(l, c) in controls::MENU {
                     items.push((l.into(), Form(l, c)))
                 }
-                for &(l, c) in profiles::MENU {
-                    items.push((l.into(), Form(l, c)))
-                }
+                items.extend(profile_items);
             }
             "Appearance" => {
                 for a in ["Cyan", "Green", "Magenta", "Blue", "Toggle status"] {

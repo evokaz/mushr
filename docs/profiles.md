@@ -5,7 +5,7 @@ contain character entries that select a username and optional automatic login
 flow. Passwords are kept in the separate `credentials.json` file and are never
 written into a world profile.
 
-Open Worlds or Settings and choose an action. Use Tab or the Up and Down keys to move between fields. Enter names with spaces directly and select **Confirm** to apply. The examples below show command syntax. When typing slash commands, enclose names containing spaces in double quotes.
+Open **Worlds** (F3) to list, add, edit or delete worlds and characters. Open **Settings** (F2 → Settings) to configure logging, history and connection protocols. Use Tab or the Up and Down keys to move between fields. Enter names with spaces directly and select **Confirm** to apply. The examples below show command syntax. When typing slash commands, enclose names containing spaces in double quotes.
 
 In **Add world**, only Name, Host, and Port are required. You can set Login to **template** and enter a connection template, or choose **prompts** and enter the text the server displays for the username and password. Blank fields keep their defaults, including manual login and the prompt strings `name` and `password`.
 
@@ -40,9 +40,11 @@ character list <world>
 character add <world> <name> <username> [auto=true] [credential=<key>]
 character edit <world> <character> name=<name> username=<username> auto=<on|off>
 character edit <world> <character> credential=<key>
-character password <world> <character> <password>
+character password
 character delete <world> <character>
 ```
+
+Use **Add character** or **Edit character** to set a password. The `/character password` shortcut also opens a masked form and discards inline arguments.
 
 Password fields start masked. With **Password** selected, press **F11** to show or hide the value. In **Edit character**, press **F11** with the field empty to preview the saved password. Typing starts a masked replacement. Leaving the field hides the password again. Saving stores the password as plaintext in
 `credentials.json`. Anyone with access to that file or its backups can read it.
@@ -53,7 +55,7 @@ Plain TCP sends credentials without encryption.
 1. In **Add character** or **Edit character**, enter a name. Leave **Username** blank to use that name at login, or enter a different server username.
 2. Use Left and Right to choose **Login method**. New characters default to **manual**. **inherit** uses the method shown in parentheses. **manual** sends nothing. Choose **template** for a single login command or **prompts** for separate username and password prompts.
 3. Leave the template and prompt fields blank to use the world's values. The default template is `connect {name} {password}`. Use placeholders here and keep the password out of the template.
-4. Enter the password in the masked **Password** field and confirm plaintext storage when you save. Leave it blank to keep an existing password or set one later with **Set character password**. Saving the password generates a credential key if needed. Custom keys remain available through `credential=` in slash commands. Open the saved character entry to log in.
+4. Enter the password in the masked **Password** field and confirm plaintext storage when you save. Leave it blank to keep an existing password. Saving the password generates a credential key if needed. Custom keys remain available through `credential=` in slash commands. Open the saved character entry to log in.
 
 For example, `/character edit Home Hero auto=true login=template` selects template login for Hero alone. Character commands also accept `template=`, `username-prompt=` and `password-prompt=`. Clear an override with an empty value. Use `login=inherit` to follow the world's method again.
 

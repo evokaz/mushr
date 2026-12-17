@@ -53,7 +53,7 @@ with tempfile.TemporaryDirectory() as home:
         key(b"\x1b[D")  # Return to sidebar
         time.sleep(0.15)
         key(b"\x1b[B")  # Settings
-        wait_for(b"Bind shortcut")
+        wait_for(b"Bind shortcut", b"Logging settings", b"History settings")
         key(b"\x1b[C")  # First action in Settings
         time.sleep(0.15)
         key(b"\x1b[B\x1b[B\x1b[B\r")
@@ -111,6 +111,12 @@ with tempfile.TemporaryDirectory() as home:
         wait_for(b"Add character", b"Test Town II", b"Username")
         key(b"Hero\tAlice\x1b[A\x1b[A\r")
         wait_for(b"character added: test-town/hero")
+        key(b"/character password\r")
+        wait_for(b"World", b"Character", b"Password")
+        key(b"test-town\thero\tmock_secret\t\r")
+        wait_for(b"Save plaintext password on disk?")
+        key(b"\x1b[B\r")
+        wait_for(b"password saved for test-town/hero")
         key(b"/world delete\r")
         wait_for(b"Select world", b"Test Town II")
         key(b"\r")
