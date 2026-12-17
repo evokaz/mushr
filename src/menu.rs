@@ -378,6 +378,30 @@ impl App {
     pub(super) fn key(&mut self, key: Key) -> Result<()> {
         let h = self.size.1 as usize;
         let count = h.saturating_sub(5).max(1);
+        if self.input_divider_drag.is_some() {
+            match key {
+                Key::Mouse(_, y, b, release) => {
+                    if release || b == 32 {
+                        self.resize_input_from_mouse(y);
+                    }
+                    if release {
+                        self.finish_input_divider_drag()?;
+                    }
+                    return Ok(());
+                }
+                _ => self.finish_input_divider_drag()?,
+            }
+        }
+        if self.overlay.is_none()
+            && self.size.0 >= 12
+            && h >= 6
+            && let Key::Mouse(x, y, 0, false) = &key
+            && *x < self.size.0 as usize
+            && *y == h - self.input_rows() as usize - 1
+        {
+            self.input_divider_drag = Some(self.input_height);
+            return Ok(());
+        }
         if let Key::Action(a) = &key {
             if a == "interrupt" {
                 self.quit = true;
@@ -491,7 +515,7 @@ impl App {
                 } else if (y > 0 && y <= self.output_size().1 as usize || r)
                     && let Ok(s) = self.current()
                 {
-                    s.panes.mouse(x, y - 1, b, r)
+                    s.panes.mouse(x, y.saturating_sub(1), b, r)
                 }
             }
             k => edit(self.editor(), k),
@@ -707,6 +731,26 @@ fn input_separator(status: &str, width: usize) -> String {
     format!("─ {label} {}", "─".repeat(remaining))
 }
 impl App {
+    fn resize_input_from_mouse(&mut self, y: usize) {
+        let max_height = self.size.1.saturating_sub(3).clamp(1, 20);
+        let height = (self.size.1 as usize)
+            .saturating_sub(y.saturating_add(1))
+            .clamp(1, max_height as usize) as u16;
+        if height != self.input_rows() {
+            self.input_height = height;
+            self.resize_sessions();
+        }
+    }
+
+    fn finish_input_divider_drag(&mut self) -> Result<()> {
+        if let Some(original) = self.input_divider_drag.take()
+            && original != self.input_height
+        {
+            self.save_appearance()?;
+        }
+        Ok(())
+    }
+
     fn set_input_height(&mut self, value: &str) -> Result<String> {
         let height = value
             .trim()
@@ -793,8 +837,9 @@ mod tests {
     }
     fn test_app() -> (App, Receiver<Event>, std::path::PathBuf) {
         let root = std::env::temp_dir().join(format!(
-            "mushr-app-{}-{}",
+            "mushr-app-{}-{:?}-{}",
             std::process::id(),
+            std::thread::current().id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
@@ -820,6 +865,7 @@ mod tests {
             theme: 36,
             show_status: true,
             input_height: 1,
+            input_divider_drag: None,
         };
         (app, rx, root)
     }
@@ -888,6 +934,59 @@ mod tests {
             app.notice.clear();
         }
         assert_eq!(input_separator("界界界界界", 10).width(), 10);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn dragging_input_separator_resizes_and_saves_on_release() {
+        let (mut app, _rx, root) = test_app();
+        let appearance = root.join("appearance.json");
+        // The separator is above the last row when the input is one row high.
+        app.key(Key::Mouse(5, 23, 0, false)).unwrap();
+        assert_eq!(app.input_divider_drag, Some(1));
+        app.key(Key::Mouse(5, 20, 32, false)).unwrap();
+        assert_eq!(app.input_rows(), 4);
+        assert_eq!(app.output_size(), (90, 19));
+        assert!(!appearance.exists());
+        app.key(Key::Mouse(5, 19, 0, true)).unwrap();
+        assert_eq!(app.input_rows(), 5);
+        assert_eq!(app.input_divider_drag, None);
+        let saved = std::fs::read(&appearance).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<(u8, bool, u16)>(&saved).unwrap(),
+            (36, true, 5)
+        );
+
+        // Release at the top of the screen and motion beyond the bottom clamp safely.
+        app.key(Key::Mouse(0, 19, 0, false)).unwrap();
+        app.key(Key::Mouse(0, 0, 32, false)).unwrap();
+        assert_eq!(app.input_rows(), 20);
+        app.key(Key::Mouse(0, 99, 32, false)).unwrap();
+        assert_eq!(app.input_rows(), 1);
+        app.key(Key::Mouse(0, 0, 0, true)).unwrap();
+        assert_eq!(app.input_rows(), 20);
+        assert_eq!(app.input_divider_drag, None);
+        app.key(Key::Mouse(0, 0, 0, true)).unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn input_separator_drag_respects_screen_and_overlay() {
+        let (mut app, _rx, root) = test_app();
+        app.size = (30, 8);
+        app.key(Key::Mouse(0, 6, 1, false)).unwrap();
+        assert_eq!(app.input_divider_drag, None);
+        app.key(Key::Mouse(0, 6, 0, false)).unwrap();
+        app.key(Key::Mouse(0, 0, 32, false)).unwrap();
+        assert_eq!(app.input_rows(), 5);
+        assert_eq!(app.output_size().1, 1);
+        // A keyboard action also ends the drag and saves its changes.
+        app.key(Key::Text('a')).unwrap();
+        assert_eq!(app.input_divider_drag, None);
+        assert!(root.join("appearance.json").exists());
+        app.menu("Worlds");
+        app.key(Key::Mouse(0, 2, 0, false)).unwrap();
+        assert_eq!(app.input_divider_drag, None);
         std::fs::remove_dir_all(root).unwrap();
     }
 

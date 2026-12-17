@@ -17,7 +17,7 @@ Press F1 to see current bindings. Open F2 → Settings to bind, unbind or reset 
 
 Key names include `f1` through `f12`, `alt-a` through `alt-z`, `alt-0` through `alt-9` and `ctrl-a` through `ctrl-z`. Ctrl+H, Ctrl+I, Ctrl+J and Ctrl+M share terminal codes with Backspace, Tab and Enter. Some terminals reserve additional shortcuts. Use the names in Help for navigation keys and action names.
 
-Click a connection or pane to focus it, scroll with the mouse wheel, and drag pane dividers to resize. Disable mouse input in Settings to use the terminal’s own selection and scrolling. Changes are saved in `keybindings.json` in the mushr configuration directory.
+Click a connection or pane to focus it, scroll with the mouse wheel, and drag pane dividers to resize. Drag the status line above the input to resize the input area. Disable mouse input in Settings to use the terminal’s own selection and scrolling. Changes are saved in `keybindings.json` in the mushr configuration directory.
 
 ## Slash commands
 
@@ -44,4 +44,4 @@ In normal input, only a slash in the first position starts a local command. Unkn
 
 Use `/recent` to search up to 100 local commands shared across tabs until you quit. Local commands stay out of world history and outgoing transcripts. Use `/history` or F4 for the active world's input history.
 
-Use `/input height <rows>` or F2 → Settings → Appearance → Input height to set the input area to 1–20 terminal rows. The default is one row. Longer input wraps when multiple rows are available, and the view follows the cursor. The area shrinks automatically in small terminals. The setting is saved in `appearance.json` and applies to all connections.
+Drag the status line above the input, use `/input height <rows>`, or open F2 → Settings → Appearance → Input height to set the input area to 1–20 terminal rows. The default is one row. Longer input wraps when multiple rows are available, and the view follows the cursor. The area shrinks automatically in small terminals. The setting is saved in `appearance.json` and applies to all connections.

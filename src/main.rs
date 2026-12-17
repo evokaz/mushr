@@ -210,6 +210,7 @@ struct App {
     theme: u8,
     show_status: bool,
     input_height: u16,
+    input_divider_drag: Option<u16>,
 }
 impl App {
     fn input_rows(&self) -> u16 {
@@ -402,6 +403,7 @@ fn main() -> io::Result<()> {
         theme: appearance.0,
         show_status: appearance.1,
         input_height: appearance.2.clamp(1, 20),
+        input_divider_drag: None,
     };
     if let Some(addr) = std::env::args().nth(1) {
         if let Err(e) = app.quick(&addr) {
