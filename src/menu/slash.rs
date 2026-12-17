@@ -459,6 +459,7 @@ impl App {
                     self.run_form(template, args)?;
                 }
             }
+            "character list" => self.run_form(template, args)?,
             "world add" | "character add" if args.is_empty() => {
                 self.choose(Choice::Form(label, template))?;
             }

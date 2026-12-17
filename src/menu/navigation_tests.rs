@@ -156,6 +156,50 @@ fn add_character_selects_saved_world_and_handles_empty_catalog() {
 }
 
 #[test]
+fn list_characters_shows_world_tree_including_empty_worlds() {
+    let (mut app, _rx, root) = test_app();
+    app.menu("Worlds");
+    open_form(&mut app, "List characters");
+    assert_eq!(app.overlay.as_ref().unwrap().title, "List characters");
+    assert_eq!(app.overlay.as_ref().unwrap().items[0].0, "No worlds saved");
+    app.key(action("esc")).unwrap();
+
+    for command in [
+        "world add alpha Alpha localhost 4201",
+        "world add beta Beta localhost 4202",
+        "world add gamma Gamma localhost 4203",
+        "character add alpha hero Hero hero",
+        "character add alpha mage Mage mage",
+        "character add gamma hero Hero hero",
+    ] {
+        profiles::manage(&app.store, command).unwrap();
+    }
+    app.menu("Worlds");
+    open_form(&mut app, "List characters");
+    let overlay = app.overlay.as_ref().unwrap();
+    assert_eq!(overlay.title, "List characters");
+    let rows: Vec<_> = overlay
+        .items
+        .iter()
+        .map(|(label, _)| label.as_str())
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            "Alpha",
+            "  ├─ Hero",
+            "  └─ Mage",
+            "Beta",
+            "Gamma",
+            "  └─ Hero"
+        ]
+    );
+    app.key(action("esc")).unwrap();
+    assert_eq!(app.overlay.as_ref().unwrap().title, "Worlds");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn nested_form_returns_to_appearance_and_keeps_settings_parent() {
     let (mut app, _rx, root) = test_app();
     app.menu("Settings");

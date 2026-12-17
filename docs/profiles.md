@@ -9,6 +9,8 @@ Open **Worlds** (F3) to list, add, edit or delete worlds and characters. Open **
 
 In **Add world**, only Name, Host, and Port are required. You can set Login to **template** and enter a connection template, or choose **prompts** and enter the text the server displays for the username and password. Blank fields keep their defaults, including manual login and the prompt strings `name` and `password`.
 
+Choose **List characters** or type `/character list` to see every saved world with its characters underneath. Worlds without characters stay visible. Use `/character list <world>` to see IDs, names, and usernames for one world.
+
 Choose **Add character** or type `/character add`, select a saved world, then enter the character name and username. Press Escape in the form to return to the world list.
 
 ## Editing and deleting profiles
@@ -36,7 +38,7 @@ verification.
 ## Character commands
 
 ```text
-character list <world>
+character list [world]
 character add <world> <name> <username> [auto=true] [credential=<key>]
 character edit <world> <character> name=<name> username=<username> auto=<on|off>
 character edit <world> <character> credential=<key>

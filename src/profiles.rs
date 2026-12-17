@@ -25,7 +25,7 @@ pub const MENU: &[(&str, &str)] = &[
     ("Add world", "world add <name> <host> <port> [plain|tls]"),
     ("Edit world", "world edit <world> <field=value> ..."),
     ("Delete world", "world delete <world>"),
-    ("List characters", "character list <world>"),
+    ("List characters", "character list [world]"),
     (
         "Add character",
         "character add <world> <name> <username> [auto=true] [credential=<key>]",
@@ -396,7 +396,23 @@ fn manage_character(
     match action {
         "list" => {
             let Some(world_id) = args.get(1) else {
-                return Err("usage: character list <world>".into());
+                let worlds = catalog.profiles();
+                if worlds.is_empty() {
+                    return Ok("No worlds saved".into());
+                }
+                let mut rows = Vec::new();
+                for (world, name) in worlds.iter().zip(world_names(worlds)) {
+                    rows.push(name);
+                    for (i, character) in character_names(world).into_iter().enumerate() {
+                        let branch = if i + 1 == world.characters.len() {
+                            "└─"
+                        } else {
+                            "├─"
+                        };
+                        rows.push(format!("  {branch} {character}"));
+                    }
+                }
+                return Ok(rows.join("\n"));
             };
             let Some(world) = catalog.get(world_id) else {
                 return Err(format!("world not found: {world_id}"));
@@ -1120,6 +1136,11 @@ mod tests {
         manage(&store, "world add ares Ares mud.example 4201 tls").unwrap();
         manage(&store, "character add ares hero Hero Nimvale auto=false").unwrap();
         assert_eq!(list(&store).len(), 2);
+        assert_eq!(manage(&store, "character list").unwrap(), "Ares\n  └─ Hero");
+        assert_eq!(
+            manage(&store, "character list ares").unwrap(),
+            "hero\tHero\tNimvale"
+        );
         assert!(
             manage(&store, "world edit ares logging=on persist-history=true")
                 .unwrap()

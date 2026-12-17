@@ -340,6 +340,9 @@ impl App {
                     self.overlay("Select world", items);
                     return Ok(());
                 }
+                if cmd == "character list [world]" {
+                    return self.choose(Run(cmd, "character list".into()));
+                }
                 if !cmd.contains('<') {
                     let run = Run(cmd, cmd.into());
                     return self.choose(if destructive(label) {
@@ -383,12 +386,15 @@ impl App {
                 } else {
                     self.finish_form();
                 }
-                let list_worlds = group == "world list";
+                let list_title = match group {
+                    "world list" => Some("List worlds"),
+                    "character list [world]" => Some("List characters"),
+                    _ => None,
+                };
                 let report = matches!(group, "alias list" | "trigger list")
-                    || group.starts_with("character list ")
                     || group.starts_with("settings show ")
                     || group.contains(" preview ");
-                if list_worlds
+                if list_title.is_some()
                     || msg.contains('\n')
                     || ((report || self.overlay.is_none()) && msg.width() > self.size.0 as usize)
                 {
@@ -405,14 +411,7 @@ impl App {
                         }
                         lines.push((row, Choice::Back))
                     }
-                    self.overlay(
-                        if list_worlds {
-                            "List worlds"
-                        } else {
-                            "Details"
-                        },
-                        lines,
-                    );
+                    self.overlay(list_title.unwrap_or("Details"), lines);
                 } else {
                     self.notice = msg
                 }
