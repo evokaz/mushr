@@ -66,7 +66,9 @@ fn profile_actions_return_to_refreshed_worlds_dashboard() {
     );
 
     let add_character = open_form(&mut app, "Add character");
-    for value in ["Town II", "Alice", "Alice", "", ""] {
+    assert_eq!(app.overlay.as_ref().unwrap().title, "Select world");
+    app.key(action("enter")).unwrap();
+    for value in ["Alice", "Alice", "", ""] {
         if !value.is_empty() {
             app.key(Key::Paste(value.into())).unwrap();
         }
@@ -111,6 +113,44 @@ fn profile_actions_return_to_refreshed_worlds_dashboard() {
             .iter()
             .any(|(label, _)| label.contains("Town II"))
     );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn add_character_selects_saved_world_and_handles_empty_catalog() {
+    let (mut app, _rx, root) = test_app();
+    app.menu("Worlds");
+    open_form(&mut app, "Add character");
+    assert_eq!(app.overlay.as_ref().unwrap().items[0].0, "No worlds saved");
+    app.key(action("enter")).unwrap();
+    assert_eq!(app.overlay.as_ref().unwrap().title, "Worlds");
+
+    profiles::manage(&app.store, "world add alpha Alpha localhost 4201").unwrap();
+    profiles::manage(&app.store, "world add beta Beta localhost 4202").unwrap();
+    open_form(&mut app, "Add character");
+    app.key(action("down")).unwrap();
+    app.key(action("enter")).unwrap();
+    assert!(app.overlay.as_ref().unwrap().title.contains("Beta"));
+    app.key(Key::Paste("Alice".into())).unwrap();
+    app.key(action("tab")).unwrap();
+    app.key(Key::Paste("AliceLogin".into())).unwrap();
+    for _ in 0..3 {
+        app.key(action("tab")).unwrap();
+    }
+    app.key(action("enter")).unwrap();
+    let worlds = app.store.load_worlds().unwrap();
+    assert!(
+        worlds
+            .iter()
+            .find(|w| w.id == "alpha")
+            .unwrap()
+            .characters
+            .is_empty()
+    );
+    let beta = worlds.iter().find(|w| w.id == "beta").unwrap();
+    assert_eq!(beta.characters[0].name, "Alice");
+    assert_eq!(beta.characters[0].username, "AliceLogin");
+    assert_eq!(app.overlay.as_ref().unwrap().title, "Worlds");
     std::fs::remove_dir_all(root).unwrap();
 }
 

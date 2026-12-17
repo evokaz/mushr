@@ -16,7 +16,7 @@ The menu opens with **Worlds** selected. Press Right, then choose **Quick connec
 
 Press **Escape** twice quickly to clear the current input line.
 
-Press **F11** before entering a secret manually if the server doesn't request hidden input. Hidden commands bypass aliases, command history and outgoing transcripts. Use **F10** to quit with confirmation.
+Press **F11** before entering a secret manually if the server doesn't request hidden input. Hidden commands bypass aliases, command history and outgoing transcripts. Use **F10** or **Ctrl+C** to quit with confirmation.
 
 ## Slash commands
 

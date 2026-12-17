@@ -11,6 +11,7 @@ pub(super) struct Form {
     fields: Vec<(&'static str, InputBuffer)>,
     focus: usize,
     profile: Option<profile_edit::ProfileEdit>,
+    character_world: Option<String>,
     settings: Option<settings_edit::SettingsEdit>,
     loaded_target: Option<String>,
 }
@@ -25,9 +26,17 @@ impl Form {
                 .collect(),
             focus: 0,
             profile: None,
+            character_world: None,
             settings: None,
             loaded_target: None,
         }
+    }
+
+    pub(super) fn for_character_add(template: &'static str, world_id: &str) -> Self {
+        let mut form = Self::new(template);
+        form.fields.remove(0);
+        form.character_world = Some(world_id.into());
+        form
     }
 
     pub(super) fn for_app(template: &'static str, app: &App) -> Self {
@@ -58,7 +67,7 @@ impl Form {
         panes: Option<&Panes>,
         controls: &Controls,
     ) -> Result<()> {
-        if self.fields.len() < 2 || self.profile.is_some() {
+        if self.fields.len() < 2 || self.profile.is_some() || self.character_world.is_some() {
             return Ok(());
         }
         let target = self.fields[0].1.text().to_owned();
@@ -295,7 +304,11 @@ impl App {
             .map(|(_, editor)| editor.text())
             .collect::<Vec<_>>();
         let template = form.template;
-        let command = if let Some(profile) = &form.profile {
+        let command = if let Some(world) = &form.character_world {
+            let mut args = vec![world.as_str()];
+            args.extend(values);
+            fields::command(template, &args)?
+        } else if let Some(profile) = &form.profile {
             profile.command(&values)?
         } else if form.settings.is_some() {
             form.settings_command(&values)?

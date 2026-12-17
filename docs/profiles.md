@@ -9,6 +9,8 @@ Open Worlds or Settings and choose an action. Use Tab or the Up and Down keys to
 
 In **Add world**, only Name, Host, and Port are required. You can set Login to **template** and enter a connection template, or choose **prompts** and enter the text the server displays for the username and password. Blank fields keep their defaults, including manual login and the prompt strings `name` and `password`.
 
+Choose **Add character** or type `/character add`, select a saved world, then enter the character name and username. Press Escape in the form to return to the world list.
+
 ## Editing and deleting profiles
 
 Choose **Edit world** or **Delete world**, then select a saved world. For characters, choose the world first and then the character. Edit forms show the current values. **Confirm** saves only your changes. Escape discards the draft and returns to the picker. Deletion starts with **Cancel** selected. After you add, edit or delete a profile, the menu reopens with the same action highlighted and the saved connections updated.

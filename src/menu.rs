@@ -16,6 +16,7 @@ enum Choice {
     Run(&'static str, String),
     Recall(String),
     Confirm(Box<Choice>),
+    Quit,
     Back,
 }
 type Items = Vec<(String, Choice)>;
@@ -224,6 +225,7 @@ impl App {
         match c {
             Back => self.overlay = self.overlay.take().and_then(|o| o.back.map(|b| *b)),
             Menu(n) => self.menu(n),
+            Quit => self.quit = true,
             Confirm(c) => self.overlay(
                 "Confirm action?",
                 vec![("Cancel".into(), Back), ("Confirm".into(), *c)],
@@ -276,6 +278,10 @@ impl App {
                         items.push(("No characters saved".into(), Back));
                     }
                     self.overlay(&format!("{label} • {}", world.name), items);
+                } else if label == "Add character" {
+                    self.overlay(&format!("{label} • {}", world.name), vec![]);
+                    self.overlay.as_mut().unwrap().fields =
+                        Some(form::Form::for_character_add(cmd, &world.id));
                 } else {
                     self.profile_form(label, cmd, world, None)?;
                 }
@@ -296,7 +302,11 @@ impl App {
             Form(label, cmd) => {
                 if matches!(
                     label,
-                    "Edit world" | "Delete world" | "Edit character" | "Delete character"
+                    "Edit world"
+                        | "Delete world"
+                        | "Add character"
+                        | "Edit character"
+                        | "Delete character"
                 ) {
                     let worlds = self.store.load_worlds().map_err(|e| e.to_string())?;
                     let mut items: Items = worlds
@@ -503,10 +513,13 @@ impl App {
                 let p = self.pending.take().ok_or("Select a character")?;
                 self.open(p)?
             }
-            "quit" => self.choose(Choice::Confirm(Box::new(Choice::Action(
-                "interrupt".into(),
-            ))))?,
-            "interrupt" => self.quit = true,
+            "quit" | "interrupt" => self.overlay(
+                "Quit mushr?",
+                vec![
+                    ("Cancel".into(), Choice::Back),
+                    ("Confirm".into(), Choice::Quit),
+                ],
+            ),
             "history" => {
                 let items = self
                     .current()?
@@ -608,8 +621,15 @@ impl App {
         }
         if let Key::Action(a) = &key {
             if a == "interrupt" {
-                self.quit = true;
-                return Ok(());
+                let confirming_quit = self.overlay.as_ref().is_some_and(|o| {
+                    o.items
+                        .iter()
+                        .any(|(_, choice)| matches!(choice, Choice::Quit))
+                });
+                if confirming_quit {
+                    return Ok(());
+                }
+                return self.action("quit");
             }
             if a == "esc" {
                 return self.choose(Choice::Back);
@@ -1865,6 +1885,26 @@ mod tests {
         assert!(!app.quit);
         app.key(action("esc")).unwrap();
         submit(&mut app, "/quit").unwrap();
+        assert!(app.quit);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn ctrl_c_confirms_quit_and_cancel_restores_form() {
+        let (mut app, _rx, root) = test_app();
+        submit(&mut app, "/world add").unwrap();
+        app.key(Key::Paste("Draft world".into())).unwrap();
+        let before = app.frame();
+        let keys = app.controls.feed(&[3], false);
+        app.keys(keys);
+        assert!(!app.quit);
+        assert_eq!(app.overlay.as_ref().unwrap().title, "Quit mushr?");
+        app.key(action("interrupt")).unwrap();
+        app.key(action("esc")).unwrap();
+        assert_eq!(app.frame(), before);
+        app.key(action("interrupt")).unwrap();
+        app.key(action("down")).unwrap();
+        app.key(action("enter")).unwrap();
         assert!(app.quit);
         std::fs::remove_dir_all(root).unwrap();
     }

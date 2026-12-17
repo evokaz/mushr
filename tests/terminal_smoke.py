@@ -64,7 +64,7 @@ with tempfile.TemporaryDirectory() as home:
     assert b"secret\r\n" in b"".join(received), received
     assert b"secret" not in output, "hidden input appeared on screen"
     assert b"\xff\xfd\x03" in b"".join(received), received
-    os.write(master, b"\x03")
+    os.write(master, b"\x03\x1b[B\r")  # Ctrl+C, select Confirm, accept
     deadline = time.monotonic() + 5
     while proc.poll() is None and time.monotonic() < deadline:
         ready, _, _ = select.select([master], [], [], 0.1)

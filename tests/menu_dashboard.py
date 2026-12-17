@@ -105,6 +105,12 @@ with tempfile.TemporaryDirectory() as home:
         wait_for(b"mud.example", b"4201", b"tls")
         key(b" II\x1b[A\r")
         wait_for(b"world updated: test-town")
+        key(b"/character add\r")
+        wait_for(b"Select world", b"Test Town II")
+        key(b"\r")
+        wait_for(b"Add character", b"Test Town II", b"Username")
+        key(b"Hero\tAlice\x1b[A\x1b[A\r")
+        wait_for(b"character added: test-town/hero")
         key(b"/world delete\r")
         wait_for(b"Select world", b"Test Town II")
         key(b"\r")
@@ -112,6 +118,12 @@ with tempfile.TemporaryDirectory() as home:
         key(b"\r")
         wait_for(b"Select world")
         key(b"\x03")
+        wait_for(b"Cancel", b"Confirm")
+        key(b"\r")  # Cancel by default and resume the picker.
+        wait_for(b"Select world", b"Test Town II")
+        key(b"\x03")
+        wait_for(b"Cancel", b"Confirm")
+        key(b"\x1b[B\r")
         deadline = time.monotonic() + 5
         while proc.poll() is None and time.monotonic() < deadline:
             if select.select([master], [], [], 0.1)[0]:
