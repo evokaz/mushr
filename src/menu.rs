@@ -687,9 +687,24 @@ impl App {
         } else {
             h - self.input_rows() as usize - 1
         };
-        rows[status_row] = format!("{accent}{}\x1b[0m", clip(&status, w));
+        rows[status_row] = if self.overlay.is_some() {
+            format!("{accent}{}\x1b[0m", clip(&status, w))
+        } else {
+            format!("{accent}{}\x1b[0m", input_separator(&status, w))
+        };
         (rows, cursor)
     }
+}
+
+/// Use the status row as the divider so notices remain visible above the input.
+fn input_separator(status: &str, width: usize) -> String {
+    let status = status.trim();
+    if status.is_empty() || width < 5 {
+        return "─".repeat(width);
+    }
+    let label = clip(status, width - 4);
+    let remaining = width - 3 - label.width();
+    format!("─ {label} {}", "─".repeat(remaining))
 }
 impl App {
     fn set_input_height(&mut self, value: &str) -> Result<String> {
@@ -852,6 +867,27 @@ mod tests {
         assert!(rows[5].contains("› abcdefghij"));
         assert_eq!(rows[6], "klmnopqr");
         assert_eq!(cursor, Some((8, 6)));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn separator_stays_above_input_at_each_height() {
+        let (mut app, _rx, root) = test_app();
+        app.size = (30, 12);
+        for height in [1, 3, 8, 20] {
+            app.input_height = height;
+            let input_start = 12 - app.input_rows() as usize;
+            let (rows, cursor) = app.frame();
+            assert!(rows[input_start - 1].contains(&"─".repeat(30)));
+            assert_eq!(cursor.unwrap().1, input_start);
+
+            app.notice = "Saved successfully".into();
+            let (rows, _) = app.frame();
+            let separator = &rows[input_start - 1];
+            assert!(separator.contains("─ Saved successfully ─"));
+            app.notice.clear();
+        }
+        assert_eq!(input_separator("界界界界界", 10).width(), 10);
         std::fs::remove_dir_all(root).unwrap();
     }
 
