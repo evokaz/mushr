@@ -209,8 +209,35 @@ struct App {
     size: (u16, u16),
     theme: u8,
     show_status: bool,
+    input_height: u16,
 }
 impl App {
+    fn input_rows(&self) -> u16 {
+        self.input_height.min(self.size.1.saturating_sub(3).max(1))
+    }
+
+    fn output_size(&self) -> (u16, u16) {
+        (
+            self.size.0,
+            self.size.1.saturating_sub(2 + self.input_rows()),
+        )
+    }
+
+    fn resize_sessions(&self) {
+        let (width, height) = self.output_size();
+        for session in &self.sessions {
+            let _ = session.tx.try_send(Command::Resize(width, height));
+        }
+    }
+
+    fn save_appearance(&self) -> Result<()> {
+        mushr::config::write_json_atomic(
+            &self.store.paths.root.join("appearance.json"),
+            &(self.theme, self.show_status, self.input_height),
+            false,
+        )
+        .map_err(|e| e.to_string())
+    }
     fn current(&mut self) -> Result<&mut Session> {
         self.sessions
             .get_mut(self.active)
@@ -259,7 +286,8 @@ impl App {
         let id = self.next_id;
         self.next_id += 1;
         let events = self.tx.clone();
-        let _ = tx.try_send(Command::Resize(self.size.0, self.size.1.saturating_sub(3)));
+        let (width, height) = self.output_size();
+        let _ = tx.try_send(Command::Resize(width, height));
         thread::spawn(move || network::network(id, world, features, events, rx));
         self.active = self.sessions.len();
         self.sessions.push(Session {
@@ -347,8 +375,16 @@ fn main() -> io::Result<()> {
     let (tx, rx) = mpsc::sync_channel(128);
     let appearance = std::fs::read(store.paths.root.join("appearance.json"))
         .ok()
-        .and_then(|b| serde_json::from_slice::<(u8, bool)>(&b).ok())
-        .unwrap_or((36, true));
+        .and_then(|b| {
+            serde_json::from_slice::<(u8, bool, u16)>(&b)
+                .ok()
+                .or_else(|| {
+                    serde_json::from_slice::<(u8, bool)>(&b)
+                        .ok()
+                        .map(|(theme, status)| (theme, status, 1))
+                })
+        })
+        .unwrap_or((36, true, 1));
     let mut app = App {
         offline: InputBuffer::new(),
         recent: mushr::input::CommandHistory::new(100),
@@ -365,6 +401,7 @@ fn main() -> io::Result<()> {
         size: Terminal::size(),
         theme: appearance.0,
         show_status: appearance.1,
+        input_height: appearance.2.clamp(1, 20),
     };
     if let Some(addr) = std::env::args().nth(1) {
         if let Err(e) = app.quick(&addr) {
@@ -392,10 +429,7 @@ fn main() -> io::Result<()> {
         if size != app.size {
             app.size = size;
             dirty = true;
-            for s in &app.sessions {
-                let _ =
-                    s.tx.try_send(Command::Resize(size.0, size.1.saturating_sub(3)));
-            }
+            app.resize_sessions();
         }
         for s in &mut app.sessions {
             if let Some(msg) = s.player.tick() {

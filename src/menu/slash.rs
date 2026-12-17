@@ -39,6 +39,7 @@ const EXTRA: &[Entry] = &[
     ("Input history", "history"),
     ("Hide next input", "hide"),
     ("Color", "theme <cyan|green|magenta|blue>"),
+    ("Input height", "input height <rows>"),
     ("Toggle status", "status"),
     ("Quit", "quit"),
 ];
@@ -339,6 +340,13 @@ impl App {
                 self.choose(Choice::Confirm(Box::new(Choice::Action(command.into()))))?
             }
             "status" => self.action("Toggle status")?,
+            "input height" => {
+                if args.is_empty() {
+                    self.choose(Choice::Form(label, template))?;
+                } else {
+                    self.notice = self.set_input_height(args)?;
+                }
+            }
             "theme" => {
                 if args.is_empty() {
                     self.menu("Appearance")

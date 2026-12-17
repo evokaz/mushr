@@ -157,6 +157,10 @@ impl App {
                 for a in ["Cyan", "Green", "Magenta", "Blue", "Toggle status"] {
                     items.push((a.into(), action(a)))
                 }
+                items.push((
+                    "Input height".into(),
+                    Form("Input height", "input height <rows>"),
+                ));
             }
             "Help" => {
                 items.push((
@@ -220,6 +224,8 @@ impl App {
                 let msg = if let Some(address) = cmd.strip_prefix("quick ") {
                     self.quick(address.trim())?;
                     String::new()
+                } else if let Some(args) = cmd.strip_prefix("input height ") {
+                    self.set_input_height(args)?
                 } else if let Some(args) = cmd.strip_prefix("protocols ") {
                     network::configure(&self.store, args)?
                 } else if controls::MENU.iter().any(|&(_, t)| group == t) {
@@ -340,7 +346,7 @@ impl App {
             "nextpane" => self.current()?.panes.next(),
             "split" => self.current()?.panes.split_history(),
             "pageup" | "pagedown" | "live" => {
-                let d = i32::from(self.size.1.saturating_sub(5));
+                let d = i32::from(self.output_size().1.saturating_sub(2).max(1));
                 self.current()?.panes.scroll(if a == "live" {
                     0
                 } else if a == "pageup" {
@@ -358,13 +364,7 @@ impl App {
                     "Cyan" => self.theme = 36,
                     _ => self.show_status = !self.show_status,
                 }
-                self.store.ensure_directories().map_err(|e| e.to_string())?;
-                mushr::config::write_json_atomic(
-                    &self.store.paths.root.join("appearance.json"),
-                    &(self.theme, self.show_status),
-                    false,
-                )
-                .map_err(|e| e.to_string())?
+                self.save_appearance()?
             }
             _ if a.starts_with("select") => {
                 if let Ok(i) = a[6..].parse::<usize>() {
@@ -488,7 +488,7 @@ impl App {
                         }
                     }
                     self.menu("Menu")
-                } else if y > 0
+                } else if (y > 0 && y <= self.output_size().1 as usize || r)
                     && let Ok(s) = self.current()
                 {
                     s.panes.mouse(x, y - 1, b, r)
@@ -622,11 +622,12 @@ impl App {
             let partial = s.parser.partial();
             let raw = plain(partial);
             let visible = if s.redact(&raw) == raw { partial } else { &[] };
+            let output_rows = self.output_size().1 as usize;
             for (i, line) in s
                 .panes
-                .render(w, h - 3, visible)
+                .render(w, output_rows, visible)
                 .into_iter()
-                .take(h - 3)
+                .take(output_rows)
                 .enumerate()
             {
                 rows[i + 1] = line
@@ -648,30 +649,102 @@ impl App {
                     status = format!("Log error • {error}")
                 }
             }
-            let (line, col) = input_row(
+            let (lines, col, row) = input_rows(
                 &s.editor,
                 if s.sensitive() { "Hidden › " } else { "› " },
                 s.sensitive() || slash::password(s.editor.text()),
                 w,
+                self.input_rows() as usize,
             );
-            rows[h - 1] = line;
-            cursor = Some((col, h - 1))
+            let start = h - self.input_rows() as usize;
+            for (i, line) in lines.into_iter().enumerate() {
+                rows[start + i] = line;
+            }
+            cursor = Some((col, start + row))
         } else {
-            rows[2] = clip(
+            let start = h - self.input_rows() as usize;
+            rows[1] = clip(
                 " Type /commands for local commands or press F3 to connect.",
                 w,
             );
-            let (line, col) =
-                input_row(&self.offline, "› ", slash::password(self.offline.text()), w);
-            rows[h - 1] = line;
-            cursor = Some((col, h - 1))
+            let (lines, col, row) = input_rows(
+                &self.offline,
+                "› ",
+                slash::password(self.offline.text()),
+                w,
+                self.input_rows() as usize,
+            );
+            for (i, line) in lines.into_iter().enumerate() {
+                rows[start + i] = line;
+            }
+            cursor = Some((col, start + row))
         }
         if !self.notice.is_empty() {
             status = self.notice.clone()
         }
-        rows[h - 2] = format!("{accent}{}\x1b[0m", clip(&status, w));
+        let status_row = if self.overlay.is_some() {
+            h - 2
+        } else {
+            h - self.input_rows() as usize - 1
+        };
+        rows[status_row] = format!("{accent}{}\x1b[0m", clip(&status, w));
         (rows, cursor)
     }
+}
+impl App {
+    fn set_input_height(&mut self, value: &str) -> Result<String> {
+        let height = value
+            .trim()
+            .parse::<u16>()
+            .ok()
+            .filter(|n| (1..=20).contains(n))
+            .ok_or("Input height must be between 1 and 20 rows")?;
+        self.input_height = height;
+        self.resize_sessions();
+        self.save_appearance()?;
+        Ok(format!("Input height set to {height} rows"))
+    }
+}
+
+/// Wrap input by terminal columns and keep the cursor within the visible rows.
+fn input_rows(
+    editor: &InputBuffer,
+    prefix: &str,
+    mask: bool,
+    w: usize,
+    height: usize,
+) -> (Vec<String>, usize, usize) {
+    if height <= 1 {
+        let (line, col) = input_row(editor, prefix, mask, w);
+        return (vec![line], col, 0);
+    }
+    let mut lines = vec![prefix.to_owned()];
+    let mut col = prefix.width();
+    let mut cursor = (col, 0);
+    for (index, grapheme) in editor.text().grapheme_indices(true) {
+        let g = if mask { "*" } else { grapheme };
+        let width = g.width();
+        if col + width > w || col == w {
+            lines.push(String::new());
+            col = 0;
+        }
+        if index == editor.cursor_byte() {
+            cursor = (col, lines.len() - 1);
+        }
+        lines.last_mut().unwrap().push_str(g);
+        col += width;
+    }
+    if editor.cursor_byte() == editor.text().len() {
+        if col >= w {
+            lines.push(String::new());
+            col = 0;
+        }
+        cursor = (col, lines.len() - 1);
+    }
+    // A cursor at the right edge belongs on the following row.
+    let start = cursor.1.saturating_add(1).saturating_sub(height);
+    let visible = lines.into_iter().skip(start).take(height).collect();
+    (visible, cursor.0.min(w.saturating_sub(1)), cursor.1 - start)
 }
 fn input_row(editor: &InputBuffer, prefix: &str, mask: bool, w: usize) -> (String, usize) {
     let mut before = Vec::new();
@@ -731,12 +804,55 @@ mod tests {
             size: (90, 25),
             theme: 36,
             show_status: true,
+            input_height: 1,
         };
         (app, rx, root)
     }
     fn submit(app: &mut App, line: &str) -> Result<()> {
         app.editor().set_text(line);
         app.key(action("enter"))
+    }
+
+    #[test]
+    fn input_height_wraps_and_persists() {
+        let (mut app, _rx, root) = test_app();
+        submit(&mut app, "/input height 3").unwrap();
+        assert_eq!(app.input_rows(), 3);
+        assert_eq!(app.output_size(), (90, 20));
+        let saved = std::fs::read(root.join("appearance.json")).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<(u8, bool, u16)>(&saved).unwrap(),
+            (36, true, 3)
+        );
+        assert!(submit(&mut app, "/input height 0").is_err());
+        assert_eq!(app.input_height, 3);
+        let mut editor = InputBuffer::new();
+        editor.set_text("abcdefghijklmnop");
+        let (lines, col, row) = input_rows(&editor, "› ", false, 8, 2);
+        assert_eq!(lines, vec!["ghijklmn", "op"]);
+        assert_eq!((col, row), (2, 1));
+        let (lines, _, _) = input_rows(&editor, "› ", true, 8, 3);
+        assert!(!lines.join("").contains('a'));
+        app.size = (12, 6);
+        assert_eq!(app.input_rows(), 3);
+        assert_eq!(app.output_size(), (12, 1));
+        assert_eq!(app.frame().0.len(), 6);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn wrapped_input_keeps_status_above_editor() {
+        let (mut app, _rx, root) = test_app();
+        app.size = (12, 8);
+        app.set_input_height("3").unwrap();
+        app.offline.set_text("abcdefghijklmnopqr");
+        app.notice = "status".into();
+        let (rows, cursor) = app.frame();
+        assert!(rows[4].contains("status"));
+        assert!(rows[5].contains("› abcdefghij"));
+        assert_eq!(rows[6], "klmnopqr");
+        assert_eq!(cursor, Some((8, 6)));
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

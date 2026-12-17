@@ -35,7 +35,7 @@ Tab also completes arguments from your saved profiles and the active connection.
 | Manage connections | `/connections`, `/switch 2` (second tab), `/prev`, `/next`, `/disconnect`, `/reconnect`, `/close` |
 | Manage panes | `/pane split v Pages`, `/pane next`, `/pane history`, `/scroll live` |
 | Automate | `/alias add at attack $*`, `/trigger add pages literal "pages you:" move:Pages bell`, `/trigger list` |
-| Customize | `/theme green`, `/status`, `/bind alt-m menu`, `/mouse off` |
+| Customize | `/theme green`, `/status`, `/input height 3`, `/bind alt-m menu`, `/mouse off` |
 | Open menus or exit | `/menu`, `/worlds`, `/settings`, `/help` (shortcuts), `/quit` |
 
 Command names ignore case. Arguments retain their case and follow the same quoting rules as menu forms. Leave arguments out to open the corresponding form. For example, `/pane split` prompts for the direction and optional name. Destructive changes still ask for confirmation. Use `/character password` to open the masked form. Any inline arguments to this command are discarded.
@@ -43,3 +43,5 @@ Command names ignore case. Arguments retain their case and follow the same quoti
 In normal input, only a slash in the first position starts a local command. Unknown commands stay in the editor for correction. Use `//who` to send literal `/who` without alias expansion. Hidden input (F11, `/hide`, or a password prompt) sends the entire line unchanged, including any leading slashes.
 
 Use `/recent` to search up to 100 local commands shared across tabs until you quit. Local commands stay out of world history and outgoing transcripts. Use `/history` or F4 for the active world's input history.
+
+Use `/input height <rows>` or F2 → Settings → Appearance → Input height to set the input area to 1–20 terminal rows. The default is one row. Longer input wraps when multiple rows are available, and the view follows the cursor. The area shrinks automatically in small terminals. The setting is saved in `appearance.json` and applies to all connections.
