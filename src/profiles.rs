@@ -131,12 +131,7 @@ fn manage_world(store: &ConfigStore, args: &[String]) -> Result<String, String> 
             Ok(catalog
                 .profiles()
                 .iter()
-                .map(|world| {
-                    format!(
-                        "{} {} {}:{}",
-                        world.id, world.name, world.host, world.port
-                    )
-                })
+                .map(|world| format!("{} {} {}:{}", world.id, world.name, world.host, world.port))
                 .collect::<Vec<_>>()
                 .join("\n"))
         }
