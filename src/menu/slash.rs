@@ -340,7 +340,7 @@ impl App {
             "status" => self.action("Toggle status")?,
             "input height" => {
                 if args.is_empty() {
-                    self.slash_form(label, template)?;
+                    self.slash_form(label, template);
                 } else {
                     self.notice = self.set_input_height(args)?;
                 }
@@ -389,7 +389,7 @@ impl App {
                 self.switch(index)
             }
             "character password" => {
-                self.slash_form(label, template)?;
+                self.slash_form(label, template);
                 if !args.is_empty() {
                     self.notice =
                         "Inline arguments discarded. Enter details in the masked form.".into()
@@ -403,7 +403,7 @@ impl App {
                     return self.choose(Choice::Run(template, template.into()));
                 }
                 if parse_command(args).map_err(|e| e.to_string())?.len() < required(template) {
-                    self.slash_form(label, template)?;
+                    self.slash_form(label, template);
                     if !args.is_empty() {
                         self.overlay
                             .as_mut()
@@ -412,40 +412,20 @@ impl App {
                             .set_text(format!("{args} "));
                     }
                 } else {
-                    self.run_form(template, args, false)?
+                    self.run_form(template, args)?
                 }
             }
         }
         Ok(())
     }
 
-    fn slash_form(&mut self, label: &'static str, template: &'static str) -> Result<()> {
-        self.choose(Choice::Form(label, template))?;
-        self.overlay.as_mut().unwrap().slash_form = true;
-        Ok(())
+    fn slash_form(&mut self, label: &'static str, template: &'static str) {
+        self.overlay(label, vec![]);
+        self.overlay.as_mut().unwrap().form = Some(template);
     }
 
-    pub(super) fn run_form(
-        &mut self,
-        template: &'static str,
-        args: &str,
-        confirm: bool,
-    ) -> Result<()> {
-        let run = Choice::Run(template, format!("{} {args}", name(template)));
-        if confirm {
-            let title = if name(template) == "character password" {
-                "Save plaintext password on disk?"
-            } else {
-                "Confirm change?"
-            };
-            self.overlay(
-                title,
-                vec![("Cancel".into(), Choice::Back), ("Confirm".into(), run)],
-            );
-            Ok(())
-        } else {
-            self.choose(run)
-        }
+    pub(super) fn run_form(&mut self, template: &'static str, args: &str) -> Result<()> {
+        self.choose(Choice::Run(template, format!("{} {args}", name(template))))
     }
 }
 

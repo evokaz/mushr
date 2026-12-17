@@ -1,0 +1,359 @@
+//! Field definitions for the menu's command forms.
+
+type Spec = (&'static str, &'static str, bool);
+
+// A nonempty key emits a key=value argument. The final flag marks optional fields.
+fn spec(cmd: &str) -> Option<(&'static str, Vec<Spec>)> {
+    let positional = |label| (label, "", false);
+    let optional = |label| (label, "", true);
+    let keyed = |label, key| (label, key, true);
+    Some(match cmd {
+        "world add <id> <name> <host> <port> [plain|tls]" => (
+            "world add",
+            vec![
+                positional("ID"),
+                positional("Name"),
+                positional("Host"),
+                positional("Port"),
+                optional("Security (plain or tls)?"),
+            ],
+        ),
+        "world edit <id> <field=value> ..." => (
+            "world edit",
+            vec![
+                positional("ID"),
+                keyed("Name?", "name"),
+                keyed("Host?", "host"),
+                keyed("Port?", "port"),
+                keyed("Security (plain or tls)?", "security"),
+                keyed("Login (manual, template or prompts)?", "login"),
+                keyed("Template?", "template"),
+                keyed("Username prompt?", "username-prompt"),
+                keyed("Password prompt?", "password-prompt"),
+            ],
+        ),
+        "character add <world-id> <id> <name> <username> [auto=true] [credential=<key>]" => (
+            "character add",
+            vec![
+                positional("World ID"),
+                positional("ID"),
+                positional("Name"),
+                positional("Username"),
+                keyed("Auto login (true or false)?", "auto"),
+                keyed("Credential key?", "credential"),
+            ],
+        ),
+        "character edit <world-id> <id> <field=value> ..." => (
+            "character edit",
+            vec![
+                positional("World ID"),
+                positional("ID"),
+                keyed("Name?", "name"),
+                keyed("Username?", "username"),
+                keyed("Auto login (true or false)?", "auto"),
+                keyed("Credential key?", "credential"),
+            ],
+        ),
+        "settings logging <* or world or world/character> enabled=on|off [directory=path filename=pattern rotation=daily|connection] or inherit" => {
+            (
+                "settings logging",
+                vec![
+                    positional("Scope (*, world or world/character)"),
+                    keyed("Enabled (on or off)?", "enabled"),
+                    keyed("Directory?", "directory"),
+                    keyed("Filename?", "filename"),
+                    keyed("Rotation (daily or connection)?", "rotation"),
+                    keyed("Timestamps (on or off)?", "timestamps"),
+                    keyed("Commands (on or off)?", "commands"),
+                    keyed("ANSI (on or off)?", "ansi"),
+                    keyed("Inherit (on)?", "@inherit"),
+                ],
+            )
+        }
+        "settings history <* or world or world/character> limit=number persist=on|off or inherit" => {
+            (
+                "settings history",
+                vec![
+                    positional("Scope (*, world or world/character)"),
+                    keyed("Limit?", "limit"),
+                    keyed("Persist (on or off)?", "persist"),
+                    keyed("Inherit (on)?", "@inherit"),
+                ],
+            )
+        }
+        _ if cmd.starts_with("settings show ") => (
+            "settings show",
+            vec![positional("Scope (*, world or world/character)")],
+        ),
+        _ if cmd.starts_with("protocols ") => (
+            "protocols",
+            vec![
+                positional("World ID or *"),
+                positional("GMCP (on or off)"),
+                positional("MCCP2 (on or off)"),
+            ],
+        ),
+        _ if cmd.starts_with("quick ") => (
+            "quick",
+            vec![
+                positional("Host"),
+                positional("Port"),
+                optional("Security (plain or tls)?"),
+            ],
+        ),
+        _ if cmd.starts_with("trigger add ") => (
+            "trigger add",
+            vec![
+                positional("Name"),
+                positional("Type (literal or regex)"),
+                positional("Pattern"),
+                positional("Actions"),
+            ],
+        ),
+        _ if cmd.starts_with("pane split ") => (
+            "pane split",
+            vec![positional("Direction (h or v)"), optional("Name?")],
+        ),
+        _ if cmd.starts_with("connect ") => (
+            "connect",
+            vec![positional("World ID"), optional("Character ID?")],
+        ),
+        _ => return None,
+    })
+}
+
+fn generic(cmd: &str) -> Option<(&str, Vec<&'static str>)> {
+    let start = cmd.find('<')?;
+    let prefix = cmd[..start].trim_end();
+    let mut labels = Vec::new();
+    for token in cmd[start..].split_whitespace() {
+        let label = match token {
+            "<id>" => "ID",
+            "<world-id>" => "World ID",
+            "<name>" => "Name",
+            "<password>" => "Password",
+            "<key>" => "Key",
+            "<action>" => "Action",
+            "<integer>" => "Integer",
+            "<sensitive|insensitive>" => "Case (sensitive or insensitive)",
+            "<on|off>" => "Setting (on or off)",
+            "<global|world|character>" => "Scope (global, world or character)",
+            "<lines>" => "Lines",
+            "<template>" => "Template",
+            "<command>" => "Command",
+            "<text>" => "Text",
+            "<title>" => "Title",
+            "<ratio>" => "Ratio",
+            "<rows>" => "Rows",
+            "<number>" => "Number",
+            "<cyan|green|magenta|blue>" => "Color",
+            _ => return None,
+        };
+        labels.push(label);
+    }
+    (!labels.is_empty()).then_some((prefix, labels))
+}
+
+/// Optional fields have a trailing question mark. Values follow this order.
+pub(super) fn labels(cmd: &str) -> Vec<&'static str> {
+    if let Some((_, fields)) = spec(cmd) {
+        return fields.into_iter().map(|(label, _, _)| label).collect();
+    }
+    generic(cmd).map(|(_, labels)| labels).unwrap_or_default()
+}
+
+/// Build a command from individual field values, preserving spaces and quotes.
+pub(super) fn command(cmd: &str, values: &[&str]) -> Result<String, String> {
+    let (prefix, fields) = if let Some(s) = spec(cmd) {
+        s
+    } else {
+        let (prefix, labels) = generic(cmd).ok_or("Unknown form")?;
+        // Only labels are needed for validation in this case.
+        return build(prefix, labels.len(), &[], values);
+    };
+    if prefix == "quick" {
+        if values.len() != 3 || values[0].is_empty() || values[1].is_empty() {
+            return Err("Host and port are required".into());
+        }
+        let port = values[1]
+            .parse::<u16>()
+            .ok()
+            .filter(|n| *n > 0)
+            .ok_or("Enter a valid port")?;
+        let scheme = match values[2] {
+            "" | "plain" => "",
+            "tls" => "tls://",
+            _ => return Err("Security must be plain or tls".into()),
+        };
+        let host = if values[0].contains(':') && !values[0].starts_with('[') {
+            format!("[{}]", values[0])
+        } else {
+            values[0].to_owned()
+        };
+        return Ok(format!("quick {scheme}{host}:{port}"));
+    }
+    if prefix.starts_with("settings ") && fields.last().is_some_and(|f| f.1 == "@inherit") {
+        if values.len() != fields.len() {
+            return Err("Incorrect number of fields".into());
+        }
+        if !values[values.len() - 1].is_empty() {
+            if values[values.len() - 1] != "on"
+                || values[1..values.len() - 1].iter().any(|v| !v.is_empty())
+            {
+                return Err("Use inherit on by itself".into());
+            }
+            return build(
+                prefix,
+                2,
+                &[fields[0], ("Inherit", "", false)],
+                &[values[0], "inherit"],
+            );
+        }
+    }
+    if prefix == "trigger add" {
+        if values.len() != 4 {
+            return Err("Incorrect number of fields".into());
+        }
+        let mut result = build(prefix, 3, &fields[..3], &values[..3])?;
+        if !values[3].is_empty() {
+            for action in values[3].split_whitespace() {
+                result.push(' ');
+                result.push_str(action);
+            }
+        }
+        return Ok(result);
+    }
+    build(prefix, fields.len(), &fields, values)
+}
+
+fn build(prefix: &str, count: usize, fields: &[Spec], values: &[&str]) -> Result<String, String> {
+    if values.len() != count {
+        return Err("Incorrect number of fields".into());
+    }
+    let mut out = prefix.to_owned();
+    for (i, value) in values.iter().enumerate() {
+        let field = fields.get(i);
+        if value.is_empty() {
+            if field.is_some_and(|f| f.2) {
+                continue;
+            }
+            return Err(format!("{} is required", field.map_or("Field", |f| f.0)));
+        }
+        let arg = match field {
+            Some((_, key, _)) if !key.is_empty() => format!("{key}={value}"),
+            _ => value.to_string(),
+        };
+        out.push(' ');
+        if arg
+            .chars()
+            .all(|c| !c.is_whitespace() && !matches!(c, '\\' | '"' | '\''))
+        {
+            out.push_str(&arg);
+        } else {
+            out.push('"');
+            for c in arg.chars() {
+                if matches!(c, '\\' | '"') {
+                    out.push('\\');
+                }
+                out.push(c);
+            }
+            out.push('"');
+        }
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mushr::automation::parse_command;
+
+    #[test]
+    fn registry_forms_have_fields() {
+        for (_, template) in crate::profiles::MENU
+            .iter()
+            .chain(crate::controls::MENU)
+            .chain(crate::panes::MENU)
+        {
+            if template.contains('<') {
+                assert!(!labels(template).is_empty(), "{template}");
+            }
+        }
+        assert!(!labels("settings show <* or world or world/character>").is_empty());
+    }
+
+    #[test]
+    fn quick_and_inherit_and_trigger() {
+        assert_eq!(
+            command("quick <host:port>", &["::1", "4201", "tls"]).unwrap(),
+            "quick tls://[::1]:4201"
+        );
+        let logging = crate::profiles::MENU
+            .iter()
+            .find(|(label, _)| *label == "Logging settings")
+            .unwrap()
+            .1;
+        let mut values = vec![""; labels(logging).len()];
+        values[0] = "home";
+        let last = values.len() - 1;
+        values[last] = "on";
+        assert_eq!(
+            command(logging, &values).unwrap(),
+            "settings logging home inherit"
+        );
+        let trigger = "trigger add <name> literal|regex <pattern> [actions]";
+        let result = command(
+            trigger,
+            &["pages", "regex", "pages you:", "move:Pages bell"],
+        )
+        .unwrap();
+        assert_eq!(
+            parse_command(&result).unwrap(),
+            [
+                "trigger",
+                "add",
+                "pages",
+                "regex",
+                "pages you:",
+                "move:Pages",
+                "bell"
+            ]
+        );
+    }
+
+    #[test]
+    fn world_add_quotes_values() {
+        let cmd = "world add <id> <name> <host> <port> [plain|tls]";
+        let result = command(cmd, &["home", "My World", "example.org", "4201", "tls"]).unwrap();
+        assert_eq!(
+            parse_command(&result).unwrap(),
+            [
+                "world",
+                "add",
+                "home",
+                "My World",
+                "example.org",
+                "4201",
+                "tls"
+            ]
+        );
+        assert!(command(cmd, &["", "World", "host", "4201", ""]).is_err());
+    }
+
+    #[test]
+    fn edit_skips_empty_fields_and_escapes_values() {
+        let cmd = "character edit <world-id> <id> <field=value> ...";
+        let result = command(cmd, &["home", "hero", "A \"quoted\" name", "", "true", ""]).unwrap();
+        assert_eq!(
+            parse_command(&result).unwrap(),
+            [
+                "character",
+                "edit",
+                "home",
+                "hero",
+                "name=A \"quoted\" name",
+                "auto=true"
+            ]
+        );
+    }
+}

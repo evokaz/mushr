@@ -75,7 +75,7 @@ with tempfile.TemporaryDirectory() as home, socket.socket() as listener:
             assert first.recv(256) == b"/swi\r\n"
             key(b"draft\x1b[20~")
             wait_for(b"Connect")
-            key(address.encode() + b"\r")
+            key(address.replace(":", "\t").encode() + b"\tplain\t\r")
             with listener.accept()[0] as second:
                 second.settimeout(4)
                 second.sendall(b"Second session\r\n")

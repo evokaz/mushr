@@ -6,13 +6,15 @@ A Rust terminal client for MUSH, MUD and MUX worlds. Each connection has its own
 
 Install a current stable Rust toolchain. Linux builds also need pkg-config and OpenSSL development headers. Run `cargo run --locked` in a UTF-8 terminal with VT support, or build an optimized binary with `cargo build --release --locked`.
 
-The menu opens with **Worlds** selected. Press Right, then choose **Quick connect** and enter a host and port. Use `tls://host:port` for certificate-verified TLS. Plain `host:port` sends traffic and passwords unencrypted. Both formats also work as command-line arguments.
+The menu opens with **Worlds** selected. Press Right, then choose **Quick connect** and enter a host and port. Enter `tls` in Security for certificate-verified TLS. Leaving Security blank uses plain TCP and sends traffic and passwords unencrypted. On the command line, use `tls://host:port` or `host:port`.
 
-1. Press **F3** and select **Add world**. Enter the arguments in the order shown, for example `home "My World" example.org 4201 tls`. Replace the example host and port with your server's details.
+1. Press **F3** and select **Add world**. Fill in the ID (`home`), name (`My World`), host (`example.org`), port (`4201`) and security (`tls`). Use Tab or the arrow keys to move between fields, then press Enter on **Confirm** or click it. Replace the example host and port with your server's details.
 2. Open F3 again and choose the saved world. For automatic login, follow the [profile guide](docs/profiles.md). Saved passwords are plaintext in a separate private file. Anyone who can read the file or a backup can read the passwords.
-3. Press **F2** for the menu. Use Up and Down to choose a category, then Right or Tab to browse its actions. Press Enter to select, Left to return to categories, and Escape to go back. Forms accept the displayed arguments only. Quote arguments that contain spaces.
-4. To keep pages separate, open **Automation → Add trigger** and enter `pages literal "pages you:" move:Pages bell`. The next matching line opens a pane. Use **F6** to focus it, **F5** for live output alongside history and **Ctrl+End** to return to the newest messages.
+3. Press **F2** for the menu. Use Up and Down to choose a category, then Right or Tab to browse its actions. Press Enter to select, Left to return to categories, and Escape to go back. Menu fields accept spaces without quotes. A question mark marks optional fields.
+4. To keep pages separate, open **Automation → Add trigger** and enter `pages`, `literal`, `pages you:` and `move:Pages bell` in the four fields. The next matching line opens a pane. Use **F6** to focus it, **F5** for live output alongside history and **Ctrl+End** to return to the newest messages.
 5. Press **F4** and type to filter command history. Enter restores a command for editing. With bracketed paste, line breaks become spaces and you can review the result before sending.
+
+Press **Escape** twice quickly to clear the current input line.
 
 Press **F11** before entering a secret manually if the server doesn't request hidden input. Hidden commands bypass aliases, command history and outgoing transcripts. Use **F10** to quit with confirmation.
 

@@ -348,6 +348,9 @@ enum DecodedKey {
 }
 
 fn decode_escape(bytes: &[u8], timeout: bool) -> Decode {
+    if bytes.starts_with(b"\x1b\x1b") {
+        return Decode::Consumed(1, Some(DecodedKey::Token("esc".into())));
+    }
     if bytes == [0x1b] {
         return if timeout {
             Decode::Consumed(1, Some(DecodedKey::Token("esc".into())))
@@ -555,5 +558,15 @@ mod tests {
             controls.feed(b"\x1b[1;5F", false),
             vec![Key::Action("live".into())]
         );
+    }
+
+    #[test]
+    fn consecutive_escapes_decode_separately() {
+        let mut controls = controls();
+        assert_eq!(
+            controls.feed(b"\x1b\x1b", false),
+            vec![Key::Action("esc".into())]
+        );
+        assert_eq!(controls.feed(b"", true), vec![Key::Action("esc".into())]);
     }
 }

@@ -5,8 +5,7 @@ contain character entries that select a username and optional automatic login
 flow. Passwords are kept in the separate `credentials.json` file and are never
 written into a world profile.
 
-Open Worlds or Settings and choose an action. Enter only the arguments shown by the selected form. The full command names below identify the actions. The profile manager accepts shell-like quoted arguments. Names containing spaces
-should be enclosed in double quotes.
+Open Worlds or Settings and choose an action. Use Tab or the Up and Down keys to move between fields. Enter names with spaces directly and select **Confirm** to apply. The examples below show command syntax. When typing slash commands, enclose names containing spaces in double quotes.
 
 ## World commands
 

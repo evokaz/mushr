@@ -49,6 +49,8 @@ with tempfile.TemporaryDirectory() as home:
     assert b"Welcome adventurer" in re.sub(rb"\x1b\[[0-9;]*m", b"", output), output[-500:]
     assert b"\x1b[31m" in output
     assert b"\x1b[24;3H" in output, "cursor is not in the command editor"
+    os.write(master, b"discard this draft\x1b\x1b")
+    time.sleep(0.2)
     os.write(master, b"lok\x1b[Do\r")
     os.write(master, b"\x1b[23~secret\r")
     deadline = time.monotonic() + 5
@@ -57,6 +59,7 @@ with tempfile.TemporaryDirectory() as home:
         if ready:
             output.extend(os.read(master, 65536))
     thread.join(timeout=1)
+    assert b"discard" not in b"".join(received), received
     assert b"look\r\n" in b"".join(received), received
     assert b"secret\r\n" in b"".join(received), received
     assert b"secret" not in output, "hidden input appeared on screen"

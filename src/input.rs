@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
+use std::time::{Duration, Instant};
 use unicode_segmentation::UnicodeSegmentation;
 
 /// A bounded command history. Entries are stored oldest first so they can be
@@ -85,9 +86,29 @@ pub struct InputBuffer {
     history_index: Option<usize>,
     /// Unsubmitted input saved when history browsing starts.
     draft: Option<String>,
+    last_escape: Option<Instant>,
 }
 
 impl InputBuffer {
+    /// Return true when two Escape presses occur within the double-press window.
+    pub fn escape_pressed(&mut self, now: Instant) -> bool {
+        if self.last_escape.take().is_some_and(|last| {
+            now.checked_duration_since(last)
+                .is_some_and(|elapsed| elapsed <= Duration::from_millis(500))
+        }) {
+            self.clear();
+            true
+        } else {
+            self.last_escape = Some(now);
+            false
+        }
+    }
+
+    /// An intervening key cancels the double-press sequence.
+    pub fn reset_escape(&mut self) {
+        self.last_escape = None;
+    }
+
     pub fn new() -> Self {
         Self::default()
     }
@@ -243,6 +264,7 @@ impl InputBuffer {
     pub fn clear(&mut self) {
         self.text.clear();
         self.cursor = 0;
+        self.last_escape = None;
         self.cancel_history_browse();
     }
 
@@ -332,6 +354,32 @@ fn default_history_capacity() -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn double_escape_clears_draft_without_losing_history() {
+        let mut input = InputBuffer::new();
+        input.set_text("previous");
+        input.submit();
+        input.set_text("draft 🙂");
+        let now = Instant::now();
+        assert!(!input.escape_pressed(now));
+        assert_eq!(input.text(), "draft 🙂");
+        assert!(input.escape_pressed(now + Duration::from_millis(100)));
+        assert_eq!(input.text(), "");
+        assert_eq!(input.history().entries.len(), 1);
+    }
+
+    #[test]
+    fn escape_presses_expire_and_can_be_cancelled() {
+        let mut input = InputBuffer::new();
+        input.set_text("draft");
+        let now = Instant::now();
+        assert!(!input.escape_pressed(now));
+        assert!(!input.escape_pressed(now + Duration::from_secs(1)));
+        input.reset_escape();
+        assert!(!input.escape_pressed(now + Duration::from_millis(1100)));
+        assert_eq!(input.text(), "draft");
+    }
 
     #[test]
     fn cursor_edits_whole_graphemes() {

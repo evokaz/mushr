@@ -1,4 +1,6 @@
 use super::*;
+mod fields;
+mod form;
 mod slash;
 #[derive(Clone)]
 enum Choice {
@@ -19,7 +21,7 @@ pub(super) struct Overlay {
     index: usize,
     edit: InputBuffer,
     form: Option<&'static str>,
-    slash_form: bool,
+    fields: Option<form::Form>,
     history: bool,
     dashboard: bool,
     sidebar: bool,
@@ -85,7 +87,7 @@ impl App {
             index: 0,
             edit: InputBuffer::new(),
             form: None,
-            slash_form: false,
+            fields: None,
             history: false,
             dashboard: false,
             sidebar: false,
@@ -218,8 +220,7 @@ impl App {
                 }
                 self.overlay(label, vec![]);
                 let o = self.overlay.as_mut().unwrap();
-                o.form = Some(cmd);
-                o.edit.clear()
+                o.fields = Some(form::Form::new(cmd));
             }
             Run(group, cmd) => {
                 let msg = if let Some(address) = cmd.strip_prefix("quick ") {
@@ -243,8 +244,8 @@ impl App {
                     }
                     msg
                 };
-                self.overlay = None;
-                if msg.contains('\n') || msg.width() > self.size.0 as usize {
+                let list_worlds = cmd == "world list";
+                if list_worlds || msg.contains('\n') || msg.width() > self.size.0 as usize {
                     let width = (self.size.0 as usize).saturating_sub(5).max(1);
                     let mut lines = vec![];
                     for text in msg.lines() {
@@ -258,8 +259,14 @@ impl App {
                         }
                         lines.push((row, Choice::Back))
                     }
-                    self.overlay("Details", lines);
+                    if list_worlds {
+                        self.overlay("List worlds", lines);
+                    } else {
+                        self.overlay = None;
+                        self.overlay("Details", lines);
+                    }
                 } else {
+                    self.overlay = None;
                     self.notice = msg
                 }
             }
@@ -381,6 +388,13 @@ impl App {
         Ok(())
     }
     pub(super) fn key(&mut self, key: Key) -> Result<()> {
+        // Escape closes menus immediately. In the command editor, two quick
+        // presses clear the current draft while a single press leaves it intact.
+        if self.overlay.is_none() && matches!(&key, Key::Action(a) if a == "esc") {
+            self.editor().escape_pressed(std::time::Instant::now());
+            return Ok(());
+        }
+        self.editor().reset_escape();
         let h = self.size.1 as usize;
         let count = h.saturating_sub(5).max(1);
         if self.input_divider_drag.is_some() {
@@ -470,6 +484,9 @@ impl App {
         if self.overlay.as_ref().is_some_and(|o| o.dashboard) && self.dashboard_key(&key)? {
             return Ok(());
         }
+        if self.overlay.as_ref().is_some_and(|o| o.fields.is_some()) {
+            return self.form_key(key, h);
+        }
         if let Some(o) = &mut self.overlay {
             let n = o.filtered().len();
             let mut select = false;
@@ -506,9 +523,8 @@ impl App {
             }
             if select {
                 if let Some(template) = o.form {
-                    let confirm = !o.slash_form && (destructive(&o.title) || o.mask());
                     let args = o.edit.text().to_owned();
-                    self.run_form(template, &args, confirm)?;
+                    self.run_form(template, &args)?;
                 } else if let Some((_, c)) = o.filtered().get(o.index) {
                     let choice = c.clone();
                     self.choose(choice)?
@@ -928,6 +944,14 @@ impl App {
             if self.startup_picker() {
                 self.draw_startup(o, &mut rows, &accent);
                 status = "/commands  Search commands     F1  Shortcuts     F2  Menu".into();
+            } else if let Some(form) = &o.fields {
+                rows[1] = format!("{accent}{}\x1b[0m", clip(&format!("  {}", o.title), w));
+                cursor = form.draw(&mut rows, w);
+                status = if o.title.contains("password") {
+                    " Password stored as plaintext".into()
+                } else {
+                    " ? Optional • Enter values without surrounding quotes".into()
+                };
             } else if o.dashboard {
                 self.draw_dashboard(o, &mut rows, &accent);
                 status = format!(" {}  ·  {} actions", o.title, o.items.len());
@@ -976,10 +1000,8 @@ impl App {
                     if !hint.is_empty() && y + 2 < h - 2 {
                         rows[y + 2] = clip(&format!(" Example   {hint}"), w)
                     }
-                    status = if o.mask() && o.slash_form {
+                    status = if o.mask() {
                         "Password stored as plaintext • Enter to save".into()
-                    } else if o.mask() {
-                        "Password stored as plaintext • Enter to review".into()
                     } else {
                         "Quote values containing spaces • Enter to apply".into()
                     };
@@ -1239,6 +1261,25 @@ mod tests {
     }
 
     #[test]
+    fn list_worlds_escape_restores_previous_menu() {
+        let (mut app, _rx, root) = test_app();
+        for saved in [false, true] {
+            if saved {
+                profiles::manage(&app.store, "world add home Home example.org 4201 plain").unwrap();
+            }
+            app.menu("Menu");
+            app.choose(Choice::Form("List worlds", "world list"))
+                .unwrap();
+            assert_eq!(app.overlay.as_ref().unwrap().title, "List worlds");
+            app.key(action("esc")).unwrap();
+            assert_eq!(app.overlay.as_ref().unwrap().title, "Worlds");
+            app.key(action("esc")).unwrap();
+            assert!(app.overlay.is_none());
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn input_height_wraps_and_persists() {
         let (mut app, _rx, root) = test_app();
         submit(&mut app, "/input height 3").unwrap();
@@ -1355,6 +1396,28 @@ mod tests {
     }
 
     #[test]
+    fn world_fields_require_confirmation_and_preserve_spaces() {
+        let (mut app, _rx, root) = test_app();
+        app.menu("Worlds");
+        let (label, cmd) = profiles::MENU[1];
+        app.choose(Choice::Form(label, cmd)).unwrap();
+        for value in ["home", "My World", "localhost", "4201", "tls"] {
+            app.key(Key::Paste(value.into())).unwrap();
+            app.key(action("enter")).unwrap();
+        }
+        assert!(profiles::list(&app.store).is_empty());
+        let (rows, cursor) = app.frame();
+        assert!(cursor.is_none());
+        let y = rows
+            .iter()
+            .position(|row| row.contains("[ Confirm ]"))
+            .unwrap();
+        app.key(Key::Mouse(5, y, 0, false)).unwrap();
+        assert_eq!(profiles::list(&app.store)[0].0, "My World");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn offline_slash_commands() {
         let (mut app, _rx, root) = test_app();
         assert!(app.frame().1.is_some());
@@ -1467,8 +1530,10 @@ mod tests {
             "world add <id> <name> <host> <port> [plain|tls]",
         ))
         .unwrap();
-        app.key(Key::Paste(format!("test Local 127.0.0.1 {port} plain")))
-            .unwrap();
+        for value in ["test", "Local", "127.0.0.1", &port.to_string(), "plain"] {
+            app.key(Key::Paste(value.into())).unwrap();
+            app.key(action("tab")).unwrap();
+        }
         app.key(action("enter")).unwrap();
         for c in [
             "world edit test login=prompts logging=true commands=true persist=true",
