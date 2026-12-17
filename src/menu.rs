@@ -21,6 +21,8 @@ pub(super) struct Overlay {
     form: Option<&'static str>,
     slash_form: bool,
     history: bool,
+    dashboard: bool,
+    sidebar: bool,
     back: Option<Box<Self>>,
 }
 fn clip(text: &str, width: usize) -> String {
@@ -85,26 +87,23 @@ impl App {
             form: None,
             slash_form: false,
             history: false,
+            dashboard: false,
+            sidebar: false,
             back: self.overlay.take().map(Box::new),
         })
     }
     pub(super) fn menu(&mut self, name: &'static str) {
         use Choice::*;
+        if name == "Menu" {
+            self.menu("Worlds");
+            let menu = self.overlay.as_mut().unwrap();
+            menu.dashboard = true;
+            menu.sidebar = true;
+            return;
+        }
         let mut items: Items = vec![];
         let action = |s: &str| Action(s.into());
         match name {
-            "Menu" => {
-                for n in [
-                    "Worlds",
-                    "Connections",
-                    "Panes",
-                    "Automation",
-                    "Settings",
-                    "Help",
-                ] {
-                    items.push((format!("{n}  ›"), Menu(n)))
-                }
-            }
             "Worlds" => {
                 items.push(("Quick connect".into(), action("quick")));
                 for (i, (label, _)) in profiles::list(&self.store).iter().enumerate() {
@@ -164,6 +163,9 @@ impl App {
                     Form("Input height", "input height <rows>"),
                 ));
             }
+            "Quit" => {
+                items.push(("Quit mushr".into(), action("quit")));
+            }
             "Help" => {
                 items.push((
                     format!("mushr {} • GPL-3.0-or-later", env!("CARGO_PKG_VERSION")),
@@ -174,9 +176,6 @@ impl App {
                 }
             }
             _ => {}
-        }
-        if name == "Menu" {
-            items.push(("Quit".into(), action("quit")))
         }
         self.overlay(name, items)
     }
@@ -437,6 +436,40 @@ impl App {
             self.overlay = None;
             self.offline.clear();
         }
+        if self.startup_picker()
+            && let Key::Mouse(_, y, b, false) = &key
+            && *y >= 3
+            && *y < h.saturating_sub(3)
+        {
+            let o = self.overlay.as_ref().unwrap();
+            let lines = dashboard_lines(o);
+            let capacity = h.saturating_sub(6).max(1);
+            let start = dashboard_start(o, &lines, capacity);
+            match b {
+                0 => {
+                    if let Some((Some(index), _)) = lines.get(start + y - 3) {
+                        let choice = o.items[*index].1.clone();
+                        self.choose(choice)?;
+                    }
+                }
+                64 | 65 => {
+                    let n = o.items.len();
+                    if n > 0 {
+                        let index = if *b == 64 {
+                            o.index.saturating_sub(1)
+                        } else {
+                            (o.index + 1).min(n - 1)
+                        };
+                        self.overlay.as_mut().unwrap().index = index;
+                    }
+                }
+                _ => {}
+            }
+            return Ok(());
+        }
+        if self.overlay.as_ref().is_some_and(|o| o.dashboard) && self.dashboard_key(&key)? {
+            return Ok(());
+        }
         if let Some(o) = &mut self.overlay {
             let n = o.filtered().len();
             let mut select = false;
@@ -529,6 +562,320 @@ impl App {
         Ok(())
     }
 }
+const CATEGORIES: [&str; 7] = [
+    "Worlds",
+    "Connections",
+    "Panes",
+    "Automation",
+    "Settings",
+    "Help",
+    "Quit",
+];
+
+fn dashboard_wide(width: usize) -> bool {
+    width >= 64
+}
+
+fn dashboard_category(o: &Overlay) -> usize {
+    CATEGORIES
+        .iter()
+        .position(|&name| name == o.title)
+        .unwrap_or(0)
+}
+
+fn dashboard_group(category: &str, label: &str, choice: &Choice) -> &'static str {
+    match category {
+        "Worlds" => match choice {
+            Choice::Connect(_) => "Saved worlds",
+            Choice::Form(_, _) => "Manage profiles",
+            _ => "Connect",
+        },
+        "Connections" => match choice {
+            Choice::Switch(_) => "Sessions",
+            _ => "Session actions",
+        },
+        "Panes" => {
+            if label == "Next pane" || label == "Live and history" || label == "Input history" {
+                "Navigate"
+            } else {
+                "Manage panes"
+            }
+        }
+        "Automation" => {
+            if label.to_lowercase().contains("alias") {
+                "Aliases"
+            } else if label.to_lowercase().contains("trigger") {
+                "Triggers"
+            } else {
+                "Rules"
+            }
+        }
+        "Settings" => {
+            if matches!(choice, Choice::Menu(_)) {
+                "Interface"
+            } else {
+                "Configuration"
+            }
+        }
+        "Help" => "Reference",
+        _ => "Application",
+    }
+}
+
+// Each row retains its item index so mouse selection follows the rendered list.
+fn dashboard_lines(o: &Overlay) -> Vec<(Option<usize>, String)> {
+    let mut lines = Vec::new();
+    let mut group = "";
+    for (i, (label, choice)) in o.items.iter().enumerate() {
+        let next = dashboard_group(&o.title, label, choice);
+        if next != group {
+            lines.push((None, next.to_owned()));
+            group = next;
+        }
+        lines.push((Some(i), label.clone()));
+    }
+    lines
+}
+
+fn dashboard_start(o: &Overlay, lines: &[(Option<usize>, String)], capacity: usize) -> usize {
+    let selected = lines
+        .iter()
+        .position(|(i, _)| *i == Some(o.index))
+        .unwrap_or(0);
+    selected.saturating_add(1).saturating_sub(capacity.max(1))
+}
+
+fn padded(text: &str, width: usize) -> String {
+    let mut result = clip(text, width);
+    result.push_str(&" ".repeat(width.saturating_sub(result.width())));
+    result
+}
+
+impl App {
+    fn startup_picker(&self) -> bool {
+        self.sessions.is_empty()
+            && self
+                .overlay
+                .as_ref()
+                .is_some_and(|o| o.title == "Worlds" && o.back.is_none() && !o.dashboard)
+    }
+
+    fn draw_startup(&self, o: &Overlay, rows: &mut [String], accent: &str) {
+        let width = self.size.0 as usize;
+        let height = rows.len();
+        rows[1] = format!("{accent}{}\x1b[0m", clip("  mushr  /  Worlds", width));
+        rows[2] = format!("{accent}{}\x1b[0m", "─".repeat(width));
+        let capacity = height.saturating_sub(6).max(1);
+        let lines = dashboard_lines(o);
+        let start = dashboard_start(o, &lines, capacity);
+        for (row, (index, label)) in lines.iter().skip(start).take(capacity).enumerate() {
+            rows[row + 3] = match index {
+                None => format!("{accent}{}\x1b[0m", clip(&format!("  {label}"), width)),
+                Some(index) => {
+                    let selected = *index == o.index;
+                    let text = padded(
+                        &format!(" {} {label}", if selected { "›" } else { " " }),
+                        width,
+                    );
+                    if selected {
+                        format!("\x1b[7m{text}\x1b[0m")
+                    } else {
+                        text
+                    }
+                }
+            };
+        }
+        rows[height - 1] = clip(
+            "  ↑ ↓  Navigate     Enter  Select     /commands  Help",
+            width,
+        );
+    }
+
+    fn dashboard_switch(&mut self, index: usize) {
+        let current = self.overlay.take().unwrap();
+        if dashboard_category(&current) == index {
+            self.overlay = Some(current);
+            return;
+        }
+        let back = current.back;
+        self.menu(CATEGORIES[index]);
+        let next = self.overlay.as_mut().unwrap();
+        next.back = back;
+        next.dashboard = true;
+        next.sidebar = true;
+    }
+
+    fn dashboard_key(&mut self, key: &Key) -> Result<bool> {
+        let o = self.overlay.as_ref().unwrap();
+        let sidebar = o.sidebar;
+        let category = dashboard_category(o);
+        let width = self.size.0 as usize;
+        let height = self.size.1 as usize;
+        match key {
+            Key::Action(a) if a == "tab" => {
+                self.overlay.as_mut().unwrap().sidebar = !sidebar;
+            }
+            Key::Action(a) if a == "left" || a == "right" => {
+                self.overlay.as_mut().unwrap().sidebar = a == "left";
+            }
+            Key::Action(a)
+                if sidebar && matches!(a.as_str(), "up" | "down" | "pageup" | "pagedown") =>
+            {
+                let index = if a == "up" || a == "pageup" {
+                    (category + CATEGORIES.len() - 1) % CATEGORIES.len()
+                } else {
+                    (category + 1) % CATEGORIES.len()
+                };
+                self.dashboard_switch(index);
+            }
+            Key::Action(a) if sidebar && a == "enter" => {
+                self.overlay.as_mut().unwrap().sidebar = false;
+            }
+            Key::Mouse(x, y, b, false) if *y >= 3 && *y < height.saturating_sub(3) => {
+                let capacity = height.saturating_sub(6).max(1);
+                let side_click = if dashboard_wide(width) {
+                    *x < 27
+                } else {
+                    sidebar
+                };
+                if side_click {
+                    let start = category.saturating_add(1).saturating_sub(capacity);
+                    match b {
+                        0 => {
+                            let index = start + y - 3;
+                            if index < CATEGORIES.len() {
+                                self.dashboard_switch(index);
+                                self.overlay.as_mut().unwrap().sidebar = true;
+                            }
+                        }
+                        64 | 65 => {
+                            let index = if *b == 64 {
+                                category.saturating_sub(1)
+                            } else {
+                                (category + 1).min(CATEGORIES.len() - 1)
+                            };
+                            self.dashboard_switch(index);
+                        }
+                        _ => {}
+                    }
+                } else {
+                    let lines = dashboard_lines(o);
+                    let start = dashboard_start(o, &lines, capacity);
+                    match b {
+                        0 => {
+                            if let Some((Some(index), _)) = lines.get(start + y - 3) {
+                                let choice = o.items[*index].1.clone();
+                                self.overlay.as_mut().unwrap().sidebar = false;
+                                self.overlay.as_mut().unwrap().index = *index;
+                                self.choose(choice)?;
+                            }
+                        }
+                        64 | 65 => {
+                            let n = o.items.len();
+                            if n > 0 {
+                                let i = if *b == 64 {
+                                    o.index.saturating_sub(1)
+                                } else {
+                                    (o.index + 1).min(n - 1)
+                                };
+                                let o = self.overlay.as_mut().unwrap();
+                                o.index = i;
+                                o.sidebar = false;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Key::Mouse(..) => {}
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+
+    fn draw_dashboard(&self, o: &Overlay, rows: &mut [String], accent: &str) {
+        let width = self.size.0 as usize;
+        let height = rows.len();
+        let wide = dashboard_wide(width);
+        let category = dashboard_category(o);
+        rows[1] = format!(
+            "{accent}{}\x1b[0m",
+            padded("  mushr  /  Control center", width)
+        );
+        rows[2] = format!("{accent}{}\x1b[0m", "─".repeat(width));
+        let capacity = height.saturating_sub(6).max(1);
+        let side_width = if wide { 27 } else { width };
+        if wide || o.sidebar {
+            let start = category.saturating_add(1).saturating_sub(capacity);
+            for row in 0..capacity {
+                let y = row + 3;
+                let index = start + row;
+                let text = if let Some(name) = CATEGORIES.get(index) {
+                    let mark = if index == category { "›" } else { " " };
+                    let unread = if *name == "Connections" && self.sessions.iter().any(|s| s.unread)
+                    {
+                        " ●"
+                    } else {
+                        ""
+                    };
+                    padded(&format!(" {mark} {name}{unread}"), side_width)
+                } else {
+                    " ".repeat(side_width)
+                };
+                let text = if index == category {
+                    if o.sidebar {
+                        format!("\x1b[7m{text}\x1b[0m")
+                    } else {
+                        format!("{accent}{text}\x1b[0m")
+                    }
+                } else {
+                    text
+                };
+                rows[y] = text;
+            }
+        }
+        if wide || !o.sidebar {
+            let action_width = if wide { width - side_width - 1 } else { width };
+            let lines = dashboard_lines(o);
+            let start = dashboard_start(o, &lines, capacity);
+            for row in 0..capacity {
+                let y = row + 3;
+                let content = match lines.get(start + row) {
+                    Some((None, label)) => format!(
+                        "{accent}{}\x1b[0m",
+                        padded(&format!("  {label}"), action_width)
+                    ),
+                    Some((Some(index), label)) => {
+                        let selected = *index == o.index;
+                        let text = padded(
+                            &format!(" {} {label}", if selected { "›" } else { " " }),
+                            action_width,
+                        );
+                        if selected && !o.sidebar {
+                            format!("\x1b[7m{text}\x1b[0m")
+                        } else {
+                            text
+                        }
+                    }
+                    None => " ".repeat(action_width),
+                };
+                if wide {
+                    rows[y].push_str(&format!("{accent}│\x1b[0m{content}"));
+                } else {
+                    rows[y] = content;
+                }
+            }
+        }
+        rows[height - 1] = clip(
+            if o.sidebar {
+                "  ↑ ↓  Category    Tab / →  Actions    Esc  Back"
+            } else {
+                "  ↑ ↓  Navigate    Enter  Select    Tab / ←  Categories    Esc  Back"
+            },
+            width,
+        );
+    }
+}
 fn destructive(s: &str) -> bool {
     ["delete", "remove", "reset", "clear"]
         .iter()
@@ -578,77 +925,86 @@ impl App {
         ));
         let mut status = String::new();
         if let Some(o) = &self.overlay {
-            rows[1] = format!("{accent}{}\x1b[0m", clip(&format!("  {}", o.title), w));
-            let n = h - 5;
-            let start = o.offset(n);
-            for (i, (label, _)) in o.filtered().iter().enumerate().skip(start).take(n) {
-                let selected = i == o.index;
-                let text = clip(
-                    &format!(" {} {}", if selected { "›" } else { " " }, label),
-                    w,
-                );
-                rows[i - start + 2] = if selected {
-                    format!("\x1b[7m{text}\x1b[0m")
-                } else {
-                    text
-                };
-            }
-            if let Some(cmd) = o.form {
-                let mut y = 2;
-                for word in cmd[cmd.find('<').unwrap_or(0)..].split_whitespace() {
-                    if rows[y].width() + word.width() + 1 > w {
-                        y += 1;
-                        if y >= h - 3 {
-                            break;
+            if self.startup_picker() {
+                self.draw_startup(o, &mut rows, &accent);
+                status = "/commands  Search commands     F1  Shortcuts     F2  Menu".into();
+            } else if o.dashboard {
+                self.draw_dashboard(o, &mut rows, &accent);
+                status = format!(" {}  ·  {} actions", o.title, o.items.len());
+            } else {
+                rows[1] = format!("{accent}{}\x1b[0m", clip(&format!("  {}", o.title), w));
+                let n = h - 5;
+                let start = o.offset(n);
+                for (i, (label, _)) in o.filtered().iter().enumerate().skip(start).take(n) {
+                    let selected = i == o.index;
+                    let text = clip(
+                        &format!(" {} {}", if selected { "›" } else { " " }, label),
+                        w,
+                    );
+                    rows[i - start + 2] = if selected {
+                        format!("\x1b[7m{text}\x1b[0m")
+                    } else {
+                        text
+                    };
+                }
+                if let Some(cmd) = o.form {
+                    let mut y = 2;
+                    for word in cmd[cmd.find('<').unwrap_or(0)..].split_whitespace() {
+                        if rows[y].width() + word.width() + 1 > w {
+                            y += 1;
+                            if y >= h - 3 {
+                                break;
+                            }
                         }
+                        rows[y].push(' ');
+                        rows[y].push_str(&clip(word, w - 1))
                     }
-                    rows[y].push(' ');
-                    rows[y].push_str(&clip(word, w - 1))
-                }
-                let hint = match cmd.split_once('<').unwrap().0.trim() {
-                    "world add" => "home \"My World\" example.org 4201 tls",
-                    "world edit" => {
-                        "home login=prompts username-prompt=Name password-prompt=Password"
+                    let hint = match cmd.split_once('<').unwrap().0.trim() {
+                        "world add" => "home \"My World\" example.org 4201 tls",
+                        "world edit" => {
+                            "home login=prompts username-prompt=Name password-prompt=Password"
+                        }
+                        "character add" => "home hero Alice Alice auto=true",
+                        "quick" => "example.org:4201",
+                        "trigger add" => "pages regex \"pages you:\" move:Pages bell",
+                        "alias add" => "at attack $*",
+                        "pane split" => "v Pages",
+                        "bind" => "f12 history",
+                        "protocols" => "* on on",
+                        _ => "",
+                    };
+                    if !hint.is_empty() && y + 2 < h - 2 {
+                        rows[y + 2] = clip(&format!(" Example   {hint}"), w)
                     }
-                    "character add" => "home hero Alice Alice auto=true",
-                    "quick" => "example.org:4201",
-                    "trigger add" => "pages regex \"pages you:\" move:Pages bell",
-                    "alias add" => "at attack $*",
-                    "pane split" => "v Pages",
-                    "bind" => "f12 history",
-                    "protocols" => "* on on",
-                    _ => "",
-                };
-                if !hint.is_empty() && y + 2 < h - 2 {
-                    rows[y + 2] = clip(&format!(" Example   {hint}"), w)
-                }
-                status = if o.mask() && o.slash_form {
-                    "Password stored as plaintext • Enter to save".into()
-                } else if o.mask() {
-                    "Password stored as plaintext • Enter to review".into()
+                    status = if o.mask() && o.slash_form {
+                        "Password stored as plaintext • Enter to save".into()
+                    } else if o.mask() {
+                        "Password stored as plaintext • Enter to review".into()
+                    } else {
+                        "Quote values containing spaces • Enter to apply".into()
+                    };
                 } else {
-                    "Quote values containing spaces • Enter to apply".into()
-                };
-            } else {
-                status = if o.title == "Worlds" && self.sessions.is_empty() && o.back.is_none() {
-                    "/commands  Search commands     F1  Shortcuts     F2  Menu".into()
-                } else if o.history {
-                    "Type to filter • Enter restores a command".into()
-                } else {
-                    "Tab  Next item     F1  Shortcuts     F2  Menu".into()
+                    status = if o.title == "Worlds" && self.sessions.is_empty() && o.back.is_none()
+                    {
+                        "/commands  Search commands     F1  Shortcuts     F2  Menu".into()
+                    } else if o.history {
+                        "Type to filter • Enter restores a command".into()
+                    } else {
+                        "Tab  Next item     F1  Shortcuts     F2  Menu".into()
+                    }
                 }
-            }
-            if o.history || o.form.is_some() {
-                let (line, col) = input_row(
-                    &o.edit,
-                    if o.history { "Find  " } else { "› " },
-                    o.mask(),
-                    w,
-                );
-                rows[h - 1] = line;
-                cursor = Some((col, h - 1))
-            } else {
-                rows[h - 1] = clip("  ↑ ↓  Navigate     Enter  Select     Esc  Back", w)
+                if o.history || o.form.is_some() {
+                    let (line, col) = input_row(
+                        &o.edit,
+                        if o.history { "Find  " } else { "› " },
+                        o.mask(),
+                        w,
+                    );
+                    rows[h - 1] = line;
+                    cursor = Some((col, h - 1))
+                } else {
+                    rows[h - 1] = clip("  ↑ ↓  Navigate     Enter  Select     Esc  Back", w)
+                }
             }
         } else if let Some(s) = self.sessions.get(self.active) {
             let partial = s.parser.partial();

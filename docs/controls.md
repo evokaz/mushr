@@ -19,6 +19,10 @@ Key names include `f1` through `f12`, `alt-a` through `alt-z`, `alt-0` through `
 
 Click a connection or pane to focus it, scroll with the mouse wheel, and drag pane dividers to resize. Drag the status line above the input to resize the input area. Disable mouse input in Settings to use the terminal’s own selection and scrolling. Changes are saved in `keybindings.json` in the mushr configuration directory.
 
+## Menu navigation
+
+The menu opens at startup with Worlds selected. Press F2 to open it again. The sidebar lists Worlds, Connections, Panes, Automation, Settings, Help and Quit. Use Up and Down to move within the focused pane. Press Right to focus the actions or Left to return to the sidebar. Tab toggles between panes. Press Enter to select an action. Escape goes back or closes the menu. F3 opens the standalone Worlds list.
+
 ## Slash commands
 
 Type `/commands` from the startup Worlds screen or the command editor. Search by syntax or description, or start with a filter such as `/commands alias`. In the command editor, type a partial local command such as `/pane sp` and press Tab to complete it. If several commands match, Tab fills their shared prefix and opens the filtered command list when no more characters are common. Use Up and Down to select a result. Enter inserts the command for editing. Press Enter again to run it, or use Escape to dismiss the search.

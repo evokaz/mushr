@@ -410,7 +410,7 @@ fn main() -> io::Result<()> {
             app.notice = e
         }
     } else {
-        app.menu("Worlds")
+        app.menu("Menu")
     }
     thread::spawn(move || {
         let mut buf = [0; 4096];
