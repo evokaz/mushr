@@ -102,16 +102,18 @@ pub(super) fn features(store: &ConfigStore, id: &str) -> Result<(bool, bool)> {
 }
 pub(super) fn configure(store: &ConfigStore, args: &str) -> Result<String> {
     let mut map = settings(store)?;
-    let parts: Vec<_> = args.split_whitespace().collect();
+    let parts = mushr::automation::parse_command(args).map_err(|e| e.to_string())?;
     let [id, gmcp, mccp] = parts.as_slice() else {
-        return Err("Enter a world ID or *, then on/off for GMCP and MCCP2".into());
+        return Err("Enter a world name or *, then on/off for GMCP and MCCP2".into());
     };
     let flag = |x: &str| match x {
         "on" => Ok(true),
         "off" => Ok(false),
         _ => Err("Use on or off"),
     };
-    map.insert(id.to_string(), (flag(gmcp)?, flag(mccp)?));
+    let worlds = store.load_worlds().map_err(|e| e.to_string())?;
+    let id = mushr::profiles::world_id(&worlds, id)?;
+    map.insert(id, (flag(gmcp)?, flag(mccp)?));
     mushr::config::write_json_atomic(&store.paths.root.join("protocols.json"), &map, false)
         .map_err(|e| e.to_string())?;
     Ok("Protocol settings saved for new connections".into())

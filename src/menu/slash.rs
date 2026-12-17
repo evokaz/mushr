@@ -1,7 +1,7 @@
 use super::*;
 use mushr::automation::parse_command;
 
-pub(super) const PROTOCOLS: &str = "protocols <world-id or *> <GMCP on|off> <MCCP2 on|off>";
+pub(super) const PROTOCOLS: &str = "protocols <world or *> <GMCP on|off> <MCCP2 on|off>";
 pub(super) const QUICK: &str = "quick <host:port or tls://host:port>";
 type Entry = (&'static str, &'static str);
 
@@ -29,7 +29,7 @@ const EXTRA: &[Entry] = &[
     ("Keyboard shortcuts", "help"),
     ("Quick connect", QUICK),
     ("Connection protocols", PROTOCOLS),
-    ("Open saved world", "connect <world-id> [character-id]"),
+    ("Open saved world", "connect <world> [character]"),
     ("Switch connection", "switch <number>"),
     ("Previous connection", "prev"),
     ("Next connection", "next"),
@@ -151,24 +151,48 @@ fn shared_argument_prefix(values: &[String]) -> String {
     prefix
 }
 
+fn world_completions(app: &App) -> Vec<String> {
+    let worlds = app.store.load_worlds().unwrap_or_default();
+    let mut names = profiles::world_names(&worlds);
+    for (name, world) in names.iter_mut().zip(worlds) {
+        if name.eq_ignore_ascii_case(&world.id) {
+            *name = world.id;
+        }
+    }
+    names
+}
+
+fn character_completions(app: &App, value: &str) -> Option<Vec<String>> {
+    let worlds = app.store.load_worlds().ok()?;
+    let id = profiles::world_id(&worlds, value).ok()?;
+    let world = worlds.iter().find(|w| w.id == id)?;
+    let mut names = profiles::character_names(world);
+    for (name, c) in names.iter_mut().zip(&world.characters) {
+        if name.eq_ignore_ascii_case(&c.id) {
+            *name = c.id.clone();
+        }
+    }
+    Some(names)
+}
+
 fn argument_values(app: &App, words: &[String]) -> Option<Vec<String>> {
     match words {
-        [cmd] if cmd.eq_ignore_ascii_case("connect") => Some(
-            app.store
-                .load_worlds()
-                .ok()?
-                .into_iter()
-                .map(|world| world.id)
-                .collect(),
-        ),
-        [cmd, id] if cmd.eq_ignore_ascii_case("connect") => {
-            let world = app
-                .store
-                .load_worlds()
-                .ok()?
-                .into_iter()
-                .find(|world| world.id == *id)?;
-            Some(world.characters.into_iter().map(|c| c.id).collect())
+        [cmd] if cmd.eq_ignore_ascii_case("connect") || cmd.eq_ignore_ascii_case("protocols") => {
+            Some(world_completions(app))
+        }
+        [cmd, action]
+            if cmd.eq_ignore_ascii_case("character")
+                || (cmd.eq_ignore_ascii_case("world")
+                    && matches!(action.to_ascii_lowercase().as_str(), "edit" | "delete")) =>
+        {
+            Some(world_completions(app))
+        }
+        [cmd, world] if cmd.eq_ignore_ascii_case("connect") => character_completions(app, world),
+        [cmd, action, world]
+            if cmd.eq_ignore_ascii_case("character")
+                && matches!(action.to_ascii_lowercase().as_str(), "edit" | "delete") =>
+        {
+            character_completions(app, world)
         }
         [cmd, action] if cmd.eq_ignore_ascii_case("pane") => {
             let panes = &app.sessions.get(app.active)?.panes;
@@ -361,7 +385,16 @@ impl App {
                     self.menu("Worlds");
                     return Ok(());
                 }
-                let ids = parse_command(args).map_err(|e| e.to_string())?;
+                let mut ids = parse_command(args).map_err(|e| e.to_string())?;
+                let worlds = self.store.load_worlds().map_err(|e| e.to_string())?;
+                if let Some(value) = ids.first_mut() {
+                    *value = profiles::world_id(&worlds, value)?;
+                }
+                if let [id, character] = ids.as_mut_slice()
+                    && let Some(world) = worlds.iter().find(|w| w.id == *id)
+                {
+                    *character = profiles::character_id(world, character)?;
+                }
                 let profile = profiles::list(&self.store)
                     .into_iter()
                     .map(|(_, p)| p)
@@ -370,7 +403,7 @@ impl App {
                             && p.world.id == ids[0]
                             && p.character.as_ref().map(|c| &c.id) == ids.get(1)
                     })
-                    .ok_or("Unknown world or character. Use /connect <world-id> [character-id]")?;
+                    .ok_or("Unknown world or character. Use /connect <world> [character]")?;
                 self.request_open(profile, false)?
             }
             "switch" => {
@@ -387,6 +420,9 @@ impl App {
                     .filter(|&i| i < self.sessions.len())
                     .ok_or("Invalid connection number")?;
                 self.switch(index)
+            }
+            "world add" | "character add" if args.is_empty() => {
+                self.choose(Choice::Form(label, template))?;
             }
             "character password" => {
                 self.slash_form(label, template);

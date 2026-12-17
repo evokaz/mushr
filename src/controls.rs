@@ -81,47 +81,47 @@ fn default_bindings() -> BTreeMap<String, String> {
     .map(|(key, action)| (key.to_owned(), action.to_owned()))
     .collect()
 }
+pub const ACTIONS: &[&str] = &[
+    "help",
+    "menu",
+    "worlds",
+    "history",
+    "split",
+    "nextpane",
+    "prev",
+    "next",
+    "quit",
+    "quick",
+    "hide",
+    "up",
+    "down",
+    "left",
+    "right",
+    "home",
+    "end",
+    "wordleft",
+    "wordright",
+    "delete",
+    "backspace",
+    "enter",
+    "esc",
+    "tab",
+    "pageup",
+    "pagedown",
+    "live",
+    "select1",
+    "select2",
+    "select3",
+    "select4",
+    "select5",
+    "select6",
+    "select7",
+    "select8",
+    "select9",
+    "interrupt",
+];
 fn allowed_action(action: &str) -> bool {
-    matches!(
-        action,
-        "help"
-            | "menu"
-            | "worlds"
-            | "history"
-            | "split"
-            | "nextpane"
-            | "prev"
-            | "next"
-            | "quit"
-            | "quick"
-            | "hide"
-            | "up"
-            | "down"
-            | "left"
-            | "right"
-            | "home"
-            | "end"
-            | "wordleft"
-            | "wordright"
-            | "delete"
-            | "backspace"
-            | "enter"
-            | "esc"
-            | "tab"
-            | "pageup"
-            | "pagedown"
-            | "live"
-            | "select1"
-            | "select2"
-            | "select3"
-            | "select4"
-            | "select5"
-            | "select6"
-            | "select7"
-            | "select8"
-            | "select9"
-            | "interrupt"
-    )
+    ACTIONS.contains(&action)
 }
 
 pub struct Controls {

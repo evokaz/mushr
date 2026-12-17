@@ -29,12 +29,12 @@ Type `/commands` from the startup Worlds screen or the command editor. Search by
 
 Tab also completes arguments from your saved profiles and the active connection. If several values match, Tab fills the shared prefix. Press Tab again to browse the remaining matches. Enter inserts the selected value without running the command.
 
-- **Worlds and characters** — Type `/connect ho` and press Tab to complete `home`. Then type `he` and press Tab to complete `hero`. Only characters saved under the selected world are offered. Press Enter after the world ID to connect without a character.
+- **Worlds and characters** — Type `/connect ho` and press Tab to complete `home`. Then type `he` and press Tab to complete `hero`. Only characters saved under the selected world are offered. Press Enter after the world name to connect without a character.
 - **Panes** — After creating a pane named `Page Inbox`, type `/pane hide Pag` and press Tab to insert `/pane hide "Page Inbox"`. Use `/pane reopen` to complete hidden panes. Tab also completes the pane name for `/pane move`, `/pane swap`, `/pane remove` and `/pane title`. New names and title text are yours to type.
 
 | Task | Examples |
 |---|---|
-| Save and open a world | `/world add home "My World" example.org 4201 tls`, `/connect home`, `/connect home hero` |
+| Save and open a world | `/world add "My World" example.org 4201 tls`, `/connect "My World"`, `/connect "My World" hero` |
 | Connect without saving | `/quick tls://example.org:4201` |
 | Manage connections | `/connections`, `/switch 2` (second tab), `/prev`, `/next`, `/disconnect`, `/reconnect`, `/close` |
 | Manage panes | `/pane split v Pages`, `/pane next`, `/pane history`, `/scroll live` |

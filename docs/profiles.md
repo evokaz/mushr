@@ -11,27 +11,27 @@ Open Worlds or Settings and choose an action. Use Tab or the Up and Down keys to
 
 ```text
 world list
-world add <id> <name> <host> <port> [plain|tls]
-world edit <id> name=<name> host=<host> port=<port> security=<plain|tls>
-world edit <id> login=<manual|template|prompts>
-world edit <id> template="connect {name} {password}"
-world edit <id> username-prompt=<text> password-prompt=<text>
-world delete <id>
+world add <name> <host> <port> [plain|tls]
+world edit <world> name=<name> host=<host> port=<port> security=<plain|tls>
+world edit <world> login=<manual|template|prompts>
+world edit <world> template="connect {name} {password}"
+world edit <world> username-prompt=<text> password-prompt=<text>
+world delete <world>
 ```
 
-World identifiers use letters, numbers, dots, underscores, and hyphens. Ports
+Use Left and Right to cycle through fixed choices and saved profiles. World and character IDs are generated from names and stay the same after a rename. If an ID is taken, mushr adds a numeric suffix. Existing IDs still work. For example, use `/world add "My World" example.org 4201 tls`, then `/character add "My World" Alice Alice` and `/connect "My World" Alice`. Ports
 must be between 1 and 65535. TLS connections use certificate and hostname
 verification.
 
 ## Character commands
 
 ```text
-character list <world-id>
-character add <world-id> <id> <name> <username> [auto=true] [credential=<key>]
-character edit <world-id> <id> name=<name> username=<username> auto=<on|off>
-character edit <world-id> <id> credential=<key>
-character password <world-id> <id> <password>
-character delete <world-id> <id>
+character list <world>
+character add <world> <name> <username> [auto=true] [credential=<key>]
+character edit <world> <character> name=<name> username=<username> auto=<on|off>
+character edit <world> <character> credential=<key>
+character password <world> <character> <password>
+character delete <world> <character>
 ```
 
 The password form masks its input. Saving stores the password as plaintext in
@@ -42,7 +42,7 @@ Enable automatic login with `auto=true` and select `login=prompts` or
 
 ## Settings
 
-Each settings form accepts a target of `*` for defaults, a world ID or
+Each settings form accepts a target of `*` for defaults, a world name or
 `world/character`. A character inherits its world settings and each new world
 inherits global defaults. Changes take effect on the next connection. The first
 override copies the inherited group of logging or history settings. Use

@@ -8,7 +8,7 @@ Install a current stable Rust toolchain. Linux builds also need pkg-config and O
 
 The menu opens with **Worlds** selected. Press Right, then choose **Quick connect** and enter a host and port. Enter `tls` in Security for certificate-verified TLS. Leaving Security blank uses plain TCP and sends traffic and passwords unencrypted. On the command line, use `tls://host:port` or `host:port`.
 
-1. Press **F3** and select **Add world**. Fill in the ID (`home`), name (`My World`), host (`example.org`), port (`4201`) and security (`tls`). Use Tab or the arrow keys to move between fields, then press Enter on **Confirm** or click it. Replace the example host and port with your server's details.
+1. Press **F3** and select **Add world**. Fill in the name (`My World`), host (`example.org`), port (`4201`) and security (`tls`). Use Left and Right to cycle choices, including saved worlds and characters. Use Tab or Up and Down to move between fields, then press Enter on **Confirm** or click it. Replace the example host and port with your server's details.
 2. Open F3 again and choose the saved world. For automatic login, follow the [profile guide](docs/profiles.md). Saved passwords are plaintext in a separate private file. Anyone who can read the file or a backup can read the passwords.
 3. Press **F2** for the menu. Use Up and Down to choose a category, then Right or Tab to browse its actions. Press Enter to select, Left to return to categories, and Escape to go back. Menu fields accept spaces without quotes. A question mark marks optional fields.
 4. To keep pages separate, open **Automation → Add trigger** and enter `pages`, `literal`, `pages you:` and `move:Pages bell` in the four fields. The next matching line opens a pane. Use **F6** to focus it, **F5** for live output alongside history and **Ctrl+End** to return to the newest messages.
@@ -22,7 +22,7 @@ Press **F11** before entering a secret manually if the server doesn't request hi
 
 Type **`/commands`** at startup or in the input line to search menu actions. Try `/commands pane`, select a row with the arrows and press Enter to insert it for editing. You can also type commands directly, such as `/connect home`, `/pane split v Pages` or `/theme green`.
 
-Press **Tab** to complete a partial command. For example, type `/pane spl` and press Tab to get `/pane split`, then add `v Pages` and press Enter. Tab also completes saved world and character IDs for `/connect` and existing pane names for commands such as `/pane hide`.
+Press **Tab** to complete a partial command. For example, type `/pane spl` and press Tab to get `/pane split`, then add `v Pages` and press Enter. Tab also completes saved world and character names for `/connect` and existing pane names for commands such as `/pane hide`.
 
 In normal input, a leading slash reserves the line for mushr. Type `//who` to send `/who` to the world. See [slash commands and history](docs/controls.md#slash-commands) for examples and hidden-input behavior.
 
@@ -32,7 +32,7 @@ In normal input, a leading slash reserves the line for mushr. Type `//who` to se
 - [Panes, triggers, aliases and rule inheritance](docs/panes.md)
 - [Keyboard shortcuts and mouse controls](docs/controls.md)
 
-Telnet negotiation includes NAWS, TTYPE, ECHO, SGA, GA and EOR handling. GMCP provides room and vitals information on compatible worlds. MCCP2 decompresses incoming traffic. In **Settings → Connection protocols**, enter a world ID or `*` followed by GMCP and MCCP2 preferences, for example `home on off`. Changes apply to new connections.
+Telnet negotiation includes NAWS, TTYPE, ECHO, SGA, GA and EOR handling. GMCP provides room and vitals information on compatible worlds. MCCP2 decompresses incoming traffic. In **Settings → Connection protocols**, choose a world name or `*` followed by GMCP and MCCP2 preferences, for example `home on off`. Changes apply to new connections.
 
 Configuration lives in `~/Library/Application Support/mushr` on macOS, `$XDG_CONFIG_HOME/mushr` (default `~/.config/mushr`) on Linux and `%APPDATA%\mushr` on Windows. Close the client before editing JSON by hand. Keep credentials, logs and history private.
 

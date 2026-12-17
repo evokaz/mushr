@@ -8,20 +8,19 @@ fn spec(cmd: &str) -> Option<(&'static str, Vec<Spec>)> {
     let optional = |label| (label, "", true);
     let keyed = |label, key| (label, key, true);
     Some(match cmd {
-        "world add <id> <name> <host> <port> [plain|tls]" => (
+        "world add <name> <host> <port> [plain|tls]" => (
             "world add",
             vec![
-                positional("ID"),
                 positional("Name"),
                 positional("Host"),
                 positional("Port"),
                 optional("Security (plain or tls)?"),
             ],
         ),
-        "world edit <id> <field=value> ..." => (
+        "world edit <world> <field=value> ..." => (
             "world edit",
             vec![
-                positional("ID"),
+                positional("World"),
                 keyed("Name?", "name"),
                 keyed("Host?", "host"),
                 keyed("Port?", "port"),
@@ -32,22 +31,21 @@ fn spec(cmd: &str) -> Option<(&'static str, Vec<Spec>)> {
                 keyed("Password prompt?", "password-prompt"),
             ],
         ),
-        "character add <world-id> <id> <name> <username> [auto=true] [credential=<key>]" => (
+        "character add <world> <name> <username> [auto=true] [credential=<key>]" => (
             "character add",
             vec![
-                positional("World ID"),
-                positional("ID"),
+                positional("World"),
                 positional("Name"),
                 positional("Username"),
                 keyed("Auto login (true or false)?", "auto"),
                 keyed("Credential key?", "credential"),
             ],
         ),
-        "character edit <world-id> <id> <field=value> ..." => (
+        "character edit <world> <character> <field=value> ..." => (
             "character edit",
             vec![
-                positional("World ID"),
-                positional("ID"),
+                positional("World"),
+                positional("Character"),
                 keyed("Name?", "name"),
                 keyed("Username?", "username"),
                 keyed("Auto login (true or false)?", "auto"),
@@ -88,7 +86,7 @@ fn spec(cmd: &str) -> Option<(&'static str, Vec<Spec>)> {
         _ if cmd.starts_with("protocols ") => (
             "protocols",
             vec![
-                positional("World ID or *"),
+                positional("World or *"),
                 positional("GMCP (on or off)"),
                 positional("MCCP2 (on or off)"),
             ],
@@ -114,10 +112,29 @@ fn spec(cmd: &str) -> Option<(&'static str, Vec<Spec>)> {
             "pane split",
             vec![positional("Direction (h or v)"), optional("Name?")],
         ),
-        _ if cmd.starts_with("connect ") => (
-            "connect",
-            vec![positional("World ID"), optional("Character ID?")],
-        ),
+        _ if cmd.starts_with("connect ") => {
+            ("connect", vec![positional("World"), optional("Character?")])
+        }
+        _ => return None,
+    })
+}
+
+pub(super) fn choices(template: &str, label: &str) -> Option<&'static [&'static str]> {
+    Some(match label {
+        "Security (plain or tls)?" if template.starts_with("world edit") => &["", "plain", "tls"],
+        "Security (plain or tls)?" => &["plain", "tls"],
+        "Login (manual, template or prompts)?" => &["", "manual", "template", "prompts"],
+        "Auto login (true or false)?" => &["", "true", "false"],
+        "Rotation (daily or connection)?" => &["", "daily", "connection"],
+        "Inherit (on)?" => &["", "on"],
+        "Type (literal or regex)" => &["literal", "regex"],
+        "Direction (h or v)" => &["h", "v"],
+        "Case (sensitive or insensitive)" => &["sensitive", "insensitive"],
+        "Scope (global, world or character)" => &["global", "world", "character"],
+        "Action" => mushr::controls::ACTIONS,
+        "Color" => &["cyan", "green", "magenta", "blue"],
+        _ if label.ends_with("(on or off)?") => &["", "on", "off"],
+        _ if label.ends_with("(on or off)") => &["on", "off"],
         _ => return None,
     })
 }
@@ -128,8 +145,8 @@ fn generic(cmd: &str) -> Option<(&str, Vec<&'static str>)> {
     let mut labels = Vec::new();
     for token in cmd[start..].split_whitespace() {
         let label = match token {
-            "<id>" => "ID",
-            "<world-id>" => "World ID",
+            "<character>" => "Character",
+            "<world>" => "World",
             "<name>" => "Name",
             "<password>" => "Password",
             "<key>" => "Key",
@@ -171,6 +188,9 @@ pub(super) fn command(cmd: &str, values: &[&str]) -> Result<String, String> {
         // Only labels are needed for validation in this case.
         return build(prefix, labels.len(), &[], values);
     };
+    if prefix == "world add" && !matches!(values.last(), Some(&("" | "plain" | "tls"))) {
+        return Err("Security must be plain or tls".into());
+    }
     if prefix == "quick" {
         if values.len() != 3 || values[0].is_empty() || values[1].is_empty() {
             return Err("Host and port are required".into());
@@ -323,26 +343,18 @@ mod tests {
 
     #[test]
     fn world_add_quotes_values() {
-        let cmd = "world add <id> <name> <host> <port> [plain|tls]";
-        let result = command(cmd, &["home", "My World", "example.org", "4201", "tls"]).unwrap();
+        let cmd = "world add <name> <host> <port> [plain|tls]";
+        let result = command(cmd, &["My World", "example.org", "4201", "tls"]).unwrap();
         assert_eq!(
             parse_command(&result).unwrap(),
-            [
-                "world",
-                "add",
-                "home",
-                "My World",
-                "example.org",
-                "4201",
-                "tls"
-            ]
+            ["world", "add", "My World", "example.org", "4201", "tls"]
         );
-        assert!(command(cmd, &["", "World", "host", "4201", ""]).is_err());
+        assert!(command(cmd, &["", "host", "4201", ""]).is_err());
     }
 
     #[test]
     fn edit_skips_empty_fields_and_escapes_values() {
-        let cmd = "character edit <world-id> <id> <field=value> ...";
+        let cmd = "character edit <world> <character> <field=value> ...";
         let result = command(cmd, &["home", "hero", "A \"quoted\" name", "", "true", ""]).unwrap();
         assert_eq!(
             parse_command(&result).unwrap(),

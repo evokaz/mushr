@@ -950,7 +950,7 @@ impl App {
                 status = if o.title.contains("password") {
                     " Password stored as plaintext".into()
                 } else {
-                    " ? Optional • Enter values without surrounding quotes".into()
+                    " ← → Cycle choices    ? Optional    No quotes needed".into()
                 };
             } else if o.dashboard {
                 self.draw_dashboard(o, &mut rows, &accent);
@@ -984,11 +984,11 @@ impl App {
                         rows[y].push_str(&clip(word, w - 1))
                     }
                     let hint = match cmd.split_once('<').unwrap().0.trim() {
-                        "world add" => "home \"My World\" example.org 4201 tls",
+                        "world add" => "\"My World\" example.org 4201 tls",
                         "world edit" => {
                             "home login=prompts username-prompt=Name password-prompt=Password"
                         }
-                        "character add" => "home hero Alice Alice auto=true",
+                        "character add" => "home Alice Alice auto=true",
                         "quick" => "example.org:4201",
                         "trigger add" => "pages regex \"pages you:\" move:Pages bell",
                         "alias add" => "at attack $*",
@@ -1396,15 +1396,83 @@ mod tests {
     }
 
     #[test]
+    fn slash_profiles_use_names_and_keep_generated_keys() {
+        let (mut app, _rx, root) = test_app();
+        submit(&mut app, r#"/world add "My World" localhost 4201 tls"#).unwrap();
+        submit(&mut app, r#"/world add "My-World" localhost 4202"#).unwrap();
+        submit(
+            &mut app,
+            r#"/character add "My World" "Red Fox" Red auto=true"#,
+        )
+        .unwrap();
+        submit(&mut app, r#"/character add "My World" "Red-Fox" Fox"#).unwrap();
+        submit(
+            &mut app,
+            r#"/character edit "My World" "Red Fox" name=Ruby"#,
+        )
+        .unwrap();
+        submit(&mut app, r#"/world edit "My World" name=Town"#).unwrap();
+        let mut worlds = app.store.load_worlds().unwrap();
+        worlds.sort_by(|a, b| a.id.cmp(&b.id));
+        assert_eq!(worlds[0].id, "my-world");
+        assert_eq!(worlds[1].id, "my-world-2");
+        assert_eq!(worlds[0].characters[0].id, "red-fox");
+        assert_eq!(worlds[0].characters[1].id, "red-fox-2");
+        assert_eq!(worlds[0].characters[0].name, "Ruby");
+        assert!(worlds[0].characters[0].auto_login);
+        app.editor().set_text("/connect To");
+        app.key(action("tab")).unwrap();
+        assert_eq!(app.editor().text(), "/connect Town ");
+        app.editor().insert_str("Ru");
+        app.key(action("tab")).unwrap();
+        assert_eq!(app.editor().text(), "/connect Town Ruby ");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn profile_arrows_follow_world_and_reset_character() {
+        let (mut app, _rx, root) = test_app();
+        for cmd in [
+            "/world add One localhost 4201",
+            "/world add Two localhost 4202",
+            "/character add One Alice Alice",
+            "/character add Two Bob Bob",
+        ] {
+            submit(&mut app, cmd).unwrap();
+        }
+        let &(label, cmd) = profiles::MENU
+            .iter()
+            .find(|(l, _)| *l == "Edit character")
+            .unwrap();
+        app.choose(Choice::Form(label, cmd)).unwrap();
+        for key in ["right", "down", "right"] {
+            app.key(action(key)).unwrap();
+        }
+        assert!(app.frame().0.join("").contains("Alice"));
+        for key in ["up", "right", "down"] {
+            app.key(action(key)).unwrap();
+        }
+        assert!(!app.frame().0.join("").contains("Alice"));
+        app.key(action("left")).unwrap();
+        assert!(app.frame().0.join("").contains("Bob"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn world_fields_require_confirmation_and_preserve_spaces() {
         let (mut app, _rx, root) = test_app();
         app.menu("Worlds");
         let (label, cmd) = profiles::MENU[1];
         app.choose(Choice::Form(label, cmd)).unwrap();
-        for value in ["home", "My World", "localhost", "4201", "tls"] {
+        for value in ["My World", "localhost", "4201"] {
             app.key(Key::Paste(value.into())).unwrap();
             app.key(action("enter")).unwrap();
         }
+        for (key, value) in [("right", "tls"), ("right", "plain"), ("left", "tls")] {
+            app.key(action(key)).unwrap();
+            assert!(app.frame().0.join("").contains(&format!("‹ {value} ›")));
+        }
+        app.key(action("enter")).unwrap();
         assert!(profiles::list(&app.store).is_empty());
         let (rows, cursor) = app.frame();
         assert!(cursor.is_none());
@@ -1413,6 +1481,7 @@ mod tests {
             .position(|row| row.contains("[ Confirm ]"))
             .unwrap();
         app.key(Key::Mouse(5, y, 0, false)).unwrap();
+        assert_eq!(app.store.load_worlds().unwrap()[0].security, Security::Tls);
         assert_eq!(profiles::list(&app.store)[0].0, "My World");
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -1527,18 +1596,18 @@ mod tests {
         app.menu("Worlds");
         app.choose(Choice::Form(
             "Add world",
-            "world add <id> <name> <host> <port> [plain|tls]",
+            "world add <name> <host> <port> [plain|tls]",
         ))
         .unwrap();
-        for value in ["test", "Local", "127.0.0.1", &port.to_string(), "plain"] {
+        for value in ["Local", "127.0.0.1", &port.to_string(), "plain"] {
             app.key(Key::Paste(value.into())).unwrap();
             app.key(action("tab")).unwrap();
         }
         app.key(action("enter")).unwrap();
         for c in [
-            "world edit test login=prompts logging=true commands=true persist=true",
-            "character add test alice Alice Alice auto=true",
-            "character password test alice mock_secret",
+            "world edit local login=prompts logging=true commands=true persist=true",
+            "character add local Alice Alice auto=true",
+            "character password local alice mock_secret",
         ] {
             profiles::manage(&app.store, c).unwrap();
         }
@@ -1563,7 +1632,7 @@ mod tests {
             }
             sock.write_all(b"mock_secret\r\nDone\r\n").unwrap();
         });
-        submit(&mut app, "/connect test alice").unwrap();
+        submit(&mut app, "/connect local alice").unwrap();
         assert_eq!(app.sessions.len(), 1);
         assert!(app.overlay.is_none());
         app.menu("Menu");

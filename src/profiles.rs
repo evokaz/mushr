@@ -22,25 +22,22 @@ use std::{
 /// Menu labels and command templates used by the terminal menu.
 pub const MENU: &[(&str, &str)] = &[
     ("List worlds", "world list"),
-    (
-        "Add world",
-        "world add <id> <name> <host> <port> [plain|tls]",
-    ),
-    ("Edit world", "world edit <id> <field=value> ..."),
-    ("Delete world", "world delete <id>"),
-    ("List characters", "character list <world-id>"),
+    ("Add world", "world add <name> <host> <port> [plain|tls]"),
+    ("Edit world", "world edit <world> <field=value> ..."),
+    ("Delete world", "world delete <world>"),
+    ("List characters", "character list <world>"),
     (
         "Add character",
-        "character add <world-id> <id> <name> <username> [auto=true] [credential=<key>]",
+        "character add <world> <name> <username> [auto=true] [credential=<key>]",
     ),
     (
         "Edit character",
-        "character edit <world-id> <id> <field=value> ...",
+        "character edit <world> <character> <field=value> ...",
     ),
-    ("Delete character", "character delete <world-id> <id>"),
+    ("Delete character", "character delete <world> <character>"),
     (
         "Set character password",
-        "character password <world-id> <id> <password>",
+        "character password <world> <character> <password>",
     ),
     (
         "Show settings",
@@ -91,9 +88,146 @@ pub fn list(store: &ConfigStore) -> Vec<(String, Profile)> {
         .collect()
 }
 
+fn generated_id(name: &str, fallback: &str, mut used: impl FnMut(&str) -> bool) -> String {
+    let slug = name
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("-")
+        .to_ascii_lowercase();
+    let base = if slug.is_empty() { fallback } else { &slug };
+    let mut id = base.to_owned();
+    for suffix in 2.. {
+        if !used(&id) {
+            break;
+        }
+        id = format!("{base}-{suffix}");
+    }
+    id
+}
+
+fn resolve<'a>(
+    value: &str,
+    entries: impl Iterator<Item = (&'a str, &'a str)>,
+) -> Result<String, String> {
+    let mut matches = Vec::new();
+    for (id, name) in entries {
+        if value == id {
+            return Ok(id.into());
+        }
+        if name.eq_ignore_ascii_case(value) {
+            matches.push(id);
+        }
+    }
+    match matches.as_slice() {
+        [] => Ok(value.into()),
+        [id] => Ok((*id).into()),
+        _ => Err(format!(
+            "Multiple profiles named {value}. Choose one of {}",
+            matches.join(", ")
+        )),
+    }
+}
+
+pub fn world_id(worlds: &[WorldProfile], value: &str) -> Result<String, String> {
+    resolve(
+        value,
+        worlds.iter().map(|w| (w.id.as_str(), w.name.as_str())),
+    )
+}
+
+pub fn character_id(world: &WorldProfile, value: &str) -> Result<String, String> {
+    resolve(
+        value,
+        world
+            .characters
+            .iter()
+            .map(|c| (c.id.as_str(), c.name.as_str())),
+    )
+}
+
+// Use the stable key as a disambiguator only when a display name cannot
+// round-trip to the same entry.
+pub fn world_names(worlds: &[WorldProfile]) -> Vec<String> {
+    worlds
+        .iter()
+        .map(|w| {
+            if world_id(worlds, &w.name).as_deref() == Ok(w.id.as_str())
+                && !w.name.contains('/')
+                && w.name != "*"
+            {
+                w.name.clone()
+            } else {
+                w.id.clone()
+            }
+        })
+        .collect()
+}
+
+pub fn character_names(world: &WorldProfile) -> Vec<String> {
+    world
+        .characters
+        .iter()
+        .map(|c| {
+            if character_id(world, &c.name).as_deref() == Ok(c.id.as_str()) {
+                c.name.clone()
+            } else {
+                c.id.clone()
+            }
+        })
+        .collect()
+}
+
+// Normalize display names and the shorter add syntax before dispatching to
+// the catalog, which continues to use stable keys for edits and credentials.
+fn normalize(store: &ConfigStore, words: &mut Vec<String>) -> Result<(), String> {
+    if words.len() < 3 {
+        return Ok(());
+    }
+    let worlds = store.load_worlds().map_err(|e| e.to_string())?;
+    match (words[0].as_str(), words[1].as_str()) {
+        ("world", "add") => {
+            // Legacy syntax has an extra ID preceding the name.
+            if words.len() == 5 || (words.len() == 6 && words[5].parse::<u16>().is_err()) {
+                let id = generated_id(&words[2], "world", |id| worlds.iter().any(|w| w.id == id));
+                words.insert(2, id);
+            }
+        }
+        ("world", _) => words[2] = world_id(&worlds, &words[2])?,
+        ("character" | "char", _) => {
+            words[2] = world_id(&worlds, &words[2])?;
+            if let Some(world) = worlds.iter().find(|w| w.id == words[2]) {
+                if words[1] == "add" {
+                    if words.len() == 5 || words.get(5).is_some_and(|s| s.contains('=')) {
+                        let id = generated_id(&words[3], "character", |id| {
+                            world.characters.iter().any(|c| c.id == id)
+                        });
+                        words.insert(3, id);
+                    }
+                } else if words.len() > 3 {
+                    words[3] = character_id(world, &words[3])?;
+                }
+            }
+        }
+        ("settings", _) if words[2] != "*" => {
+            let (name, character) = words[2]
+                .split_once('/')
+                .map_or((words[2].as_str(), None), |(w, c)| (w, Some(c)));
+            let id = world_id(&worlds, name)?;
+            words[2] = match (worlds.iter().find(|w| w.id == id), character) {
+                (Some(world), Some(c)) => format!("{id}/{}", character_id(world, c)?),
+                _ => id,
+            };
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 /// Execute a small, scriptable world/character management command.
 pub fn manage(store: &ConfigStore, command: &str) -> Result<String, String> {
-    let words = parse_command(command).map_err(|error| error.to_string())?;
+    let mut words = parse_command(command).map_err(|error| error.to_string())?;
+    normalize(store, &mut words)?;
     if words.is_empty() {
         return Err("a management command is required".into());
     }
@@ -137,7 +271,7 @@ fn manage_world(store: &ConfigStore, args: &[String]) -> Result<String, String> 
         }
         "add" => {
             if args.len() < 5 {
-                return Err("usage: world add <id> <name> <host> <port> [plain|tls]".into());
+                return Err("usage: world add <name> <host> <port> [plain|tls]".into());
             }
             let mut world = WorldProfile::new(&args[1], &args[2], &args[3], parse_port(&args[4])?);
             if let Some(security) = args.get(5) {
@@ -149,7 +283,7 @@ fn manage_world(store: &ConfigStore, args: &[String]) -> Result<String, String> 
         }
         "edit" => {
             if args.len() < 3 {
-                return Err("usage: world edit <id> field=value ...".into());
+                return Err("usage: world edit <world> field=value ...".into());
             }
             let id = &args[1];
             let Some(existing) = catalog.get(id).cloned() else {
@@ -162,7 +296,7 @@ fn manage_world(store: &ConfigStore, args: &[String]) -> Result<String, String> 
         }
         "delete" => {
             let Some(id) = args.get(1) else {
-                return Err("usage: world delete <id>".into());
+                return Err("usage: world delete <world>".into());
             };
             catalog.delete(id).map_err(catalog_error)?;
             save_catalog(store, &catalog)?;
@@ -180,7 +314,7 @@ fn manage_character(store: &ConfigStore, args: &[String]) -> Result<String, Stri
     match action {
         "list" => {
             let Some(world_id) = args.get(1) else {
-                return Err("usage: character list <world-id>".into());
+                return Err("usage: character list <world>".into());
             };
             let Some(world) = catalog.get(world_id) else {
                 return Err(format!("world not found: {world_id}"));
@@ -202,7 +336,10 @@ fn manage_character(store: &ConfigStore, args: &[String]) -> Result<String, Stri
         }
         "add" => {
             if args.len() < 5 {
-                return Err("usage: character add <world-id> <id> <name> <username> [auto=true] [credential=key]".into());
+                return Err(
+                    "usage: character add <world> <name> <username> [auto=true] [credential=key]"
+                        .into(),
+                );
             }
             let world_id = &args[1];
             let Some(existing) = catalog.get(world_id).cloned() else {
@@ -226,7 +363,7 @@ fn manage_character(store: &ConfigStore, args: &[String]) -> Result<String, Stri
         }
         "edit" => {
             if args.len() < 4 {
-                return Err("usage: character edit <world-id> <id> field=value ...".into());
+                return Err("usage: character edit <world> <character> field=value ...".into());
             }
             let world_id = &args[1];
             let Some(mut world) = catalog.get(world_id).cloned() else {
@@ -246,7 +383,7 @@ fn manage_character(store: &ConfigStore, args: &[String]) -> Result<String, Stri
         }
         "password" => {
             if args.len() < 4 {
-                return Err("usage: character password <world-id> <id> <password>".into());
+                return Err("usage: character password <world> <character> <password>".into());
             }
             let world_id = &args[1];
             let character_id = &args[2];
@@ -283,7 +420,7 @@ fn manage_character(store: &ConfigStore, args: &[String]) -> Result<String, Stri
         }
         "delete" => {
             if args.len() < 3 {
-                return Err("usage: character delete <world-id> <id>".into());
+                return Err("usage: character delete <world> <character>".into());
             }
             let world_id = &args[1];
             let Some(mut world) = catalog.get(world_id).cloned() else {
@@ -306,10 +443,10 @@ fn manage_character(store: &ConfigStore, args: &[String]) -> Result<String, Stri
 
 fn show_settings(store: &ConfigStore, args: &[String]) -> Result<String, String> {
     if args.first().map(String::as_str) != Some("show") {
-        return Err("usage: settings show <world-id>".into());
+        return Err("usage: settings show <world>".into());
     }
     let Some(id) = args.get(1) else {
-        return Err("usage: settings show <world-id>".into());
+        return Err("usage: settings show <world>".into());
     };
     let defaults = store.load_settings().map_err(|e| e.to_string())?;
     let mut logging = defaults.logging;

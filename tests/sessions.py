@@ -30,14 +30,14 @@ def check_argument_completion(listener, active):
     wait_for(b"Page Inbox reopened")
 
     port = listener.getsockname()[1]
-    key(f"/world add home Local 127.0.0.1 {port} plain\r".encode())
+    key(f"/world add Home 127.0.0.1 {port} plain\r".encode())
     wait_for(b"world added: home")
-    key(b"/character add home hero Hero Alice\r")
+    key(b"/character add Home Hero Alice\r")
     wait_for(b"character added: home/hero")
     # A similarly named character on another world must not cause ambiguity.
-    key(f"/world add away Away 127.0.0.1 {port} plain\r".encode())
+    key(f"/world add Away 127.0.0.1 {port} plain\r".encode())
     wait_for(b"world added: away")
-    key(b"/character add away healer Healer Bob\r")
+    key(b"/character add Away Healer Bob\r")
     wait_for(b"character added: away/healer")
     key(b"/connect ho\t")
     wait_for(b"/connect home ")
@@ -75,7 +75,7 @@ with tempfile.TemporaryDirectory() as home, socket.socket() as listener:
             assert first.recv(256) == b"/swi\r\n"
             key(b"draft\x1b[20~")
             wait_for(b"Connect")
-            key(address.replace(":", "\t").encode() + b"\tplain\t\r")
+            key(address.replace(":", "\t").encode() + b"\t\x1b[C\x1b[D\t\r")
             with listener.accept()[0] as second:
                 second.settimeout(4)
                 second.sendall(b"Second session\r\n")

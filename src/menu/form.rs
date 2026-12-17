@@ -22,6 +22,67 @@ impl Form {
         (self.focus + 1).saturating_sub(height - 4)
     }
 
+    fn cycle(&mut self, store: &ConfigStore, forward: bool) -> Result<bool> {
+        let Some(&(label, ref editor)) = self.fields.get(self.focus) else {
+            return Ok(false);
+        };
+        let mut current = editor.text();
+        let mut options = Vec::new();
+        if let Some(fixed) = fields::choices(self.template, label) {
+            if current.is_empty() && fixed == ["plain", "tls"] {
+                current = "plain";
+            }
+            options.extend(fixed.iter().map(|s| s.to_string()));
+        } else if matches!(
+            label,
+            "World" | "World or *" | "Character" | "Scope (*, world or world/character)"
+        ) {
+            let worlds = store.load_worlds().map_err(|e| e.to_string())?;
+            if label == "Character" {
+                let id = profiles::world_id(&worlds, self.fields[0].1.text())?;
+                let world = worlds
+                    .iter()
+                    .find(|w| w.id == id)
+                    .ok_or("Choose a world first")?;
+                options = profiles::character_names(world);
+            } else {
+                if label != "World" {
+                    options.push("*".into());
+                }
+                for (world, name) in worlds.iter().zip(profiles::world_names(&worlds)) {
+                    options.push(name.clone());
+                    if label.starts_with("Scope") {
+                        options.extend(
+                            profiles::character_names(world)
+                                .into_iter()
+                                .map(|c| format!("{name}/{c}")),
+                        );
+                    }
+                }
+            }
+        } else {
+            return Ok(false);
+        }
+        if options.is_empty() {
+            return Err(format!("No saved {}s", label.to_lowercase()));
+        }
+        let n = options.len();
+        let index = match options.iter().position(|v| v.eq_ignore_ascii_case(current)) {
+            Some(i) if forward => (i + 1) % n,
+            Some(i) => (i + n - 1) % n,
+            None if forward => 0,
+            None => n - 1,
+        };
+        if current != options[index]
+            && label == "World"
+            && self.fields.get(1).is_some_and(|f| f.0 == "Character")
+        {
+            self.fields[1].1.clear();
+        }
+        self.fields[self.focus].1.set_text(&options[index]);
+        Ok(true)
+    }
+
     fn key(&mut self, key: Key, height: usize) -> bool {
         let button = self.fields.len();
         match key {
@@ -68,9 +129,21 @@ impl Form {
                 );
                 let mask =
                     self.template.starts_with("character password ") && i + 1 == self.fields.len();
-                let (line, col) = input_row(editor, &prefix, mask, width);
+                let (mut line, col) = input_row(editor, &prefix, mask, width);
+                if let Some(options) = fields::choices(self.template, label) {
+                    let text = if editor.text().is_empty() && options == ["plain", "tls"] {
+                        "plain"
+                    } else if editor.text().is_empty() {
+                        "—"
+                    } else {
+                        editor.text()
+                    };
+                    line = clip(&format!("{prefix}‹ {text} ›"), width);
+                }
                 if selected {
-                    cursor = Some((col, y));
+                    if fields::choices(self.template, label).is_none() {
+                        cursor = Some((col, y));
+                    }
                     *row = format!("\x1b[7m{}\x1b[0m", padded(&line, width));
                 } else {
                     *row = line;
@@ -97,6 +170,12 @@ impl App {
     pub(super) fn form_key(&mut self, key: Key, height: usize) -> Result<()> {
         let o = self.overlay.as_mut().unwrap();
         let form = o.fields.as_mut().unwrap();
+        if let Key::Action(a) = &key
+            && matches!(a.as_str(), "left" | "right")
+            && form.cycle(&self.store, a == "right")?
+        {
+            return Ok(());
+        }
         if !form.key(key, height) {
             return Ok(());
         }
