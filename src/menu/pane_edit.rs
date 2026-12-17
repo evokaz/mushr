@@ -1,0 +1,61 @@
+use super::*;
+
+pub(super) fn initial(template: &str, panes: &Panes) -> Option<String> {
+    match template {
+        "scope <global|world|character>" => Some(panes.edit_scope().to_owned()),
+        "timestamps <on|off>" => Some(
+            if panes.timestamps_enabled() {
+                "on"
+            } else {
+                "off"
+            }
+            .into(),
+        ),
+        "pane limit <lines>" => Some(panes.scrollback_limit().to_string()),
+        _ => None,
+    }
+}
+
+pub(super) fn targets(template: &str, panes: &Panes) -> Vec<String> {
+    if template.starts_with("trigger ")
+        && matches!(
+            template.split_whitespace().nth(1),
+            Some("priority" | "case" | "suppress" | "enable" | "disable" | "remove")
+        )
+    {
+        return panes
+            .edit_triggers()
+            .iter()
+            .map(|t| t.name.clone())
+            .collect();
+    }
+    if template.starts_with("pane title ") {
+        return panes.layout().pane_ids().map(str::to_owned).collect();
+    }
+    Vec::new()
+}
+
+pub(super) fn value(template: &str, panes: &Panes, target: &str) -> Option<String> {
+    if template.starts_with("pane title ") {
+        return panes
+            .layout()
+            .contains(target)
+            .then(|| panes.title(target).unwrap_or(target).to_owned());
+    }
+    let trigger = panes.edit_triggers().iter().find(|t| t.name == target)?;
+    match template {
+        "trigger priority <name> <integer>" => Some(trigger.priority.to_string()),
+        "trigger case <name> <sensitive|insensitive>" => Some(
+            if trigger.case_sensitive {
+                "sensitive"
+            } else {
+                "insensitive"
+            }
+            .into(),
+        ),
+        "trigger suppress <name> <on|off>" => {
+            Some(if trigger.suppress { "on" } else { "off" }.into())
+        }
+        _ => None,
+    }
+}

@@ -62,6 +62,20 @@ with tempfile.TemporaryDirectory() as home:
         time.sleep(0.2)
         key(b"\x1b")  # Close dashboard
         time.sleep(0.2)
+        key(b'/world add "Test Town" mud.example 4201 tls\r')
+        wait_for(b"world added: test-town")
+        key(b"/world edit\r")
+        wait_for(b"Select world", b"Test Town")
+        key(b"\r")
+        wait_for(b"mud.example", b"4201", b"tls")
+        key(b" II\x1b[A\r")
+        wait_for(b"world updated: test-town")
+        key(b"/world delete\r")
+        wait_for(b"Select world", b"Test Town II")
+        key(b"\r")
+        wait_for(b"Delete Test Town II?", b"Cancel", b"Confirm delete")
+        key(b"\r")
+        wait_for(b"Select world")
         key(b"\x03")
         deadline = time.monotonic() + 5
         while proc.poll() is None and time.monotonic() < deadline:

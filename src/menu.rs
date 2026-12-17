@@ -9,6 +9,8 @@ enum Choice {
     Connect(usize),
     Switch(usize),
     Form(&'static str, &'static str),
+    ProfileWorld(&'static str, &'static str, String),
+    ProfileCharacter(&'static str, &'static str, String, String),
     Run(&'static str, String),
     Recall(String),
     Confirm(Box<Choice>),
@@ -209,7 +211,83 @@ impl App {
                 self.overlay = None;
                 self.action(&a)?
             }
+            ProfileWorld(label, cmd, id) => {
+                let worlds = self.store.load_worlds().map_err(|e| e.to_string())?;
+                let world = worlds
+                    .iter()
+                    .find(|w| w.id == id)
+                    .ok_or("World unavailable")?;
+                if matches!(label, "Edit character" | "Delete character") {
+                    let mut items: Items = world
+                        .characters
+                        .iter()
+                        .map(|c| {
+                            let duplicate = world
+                                .characters
+                                .iter()
+                                .filter(|other| other.name.eq_ignore_ascii_case(&c.name))
+                                .count()
+                                > 1;
+                            let name = if duplicate {
+                                format!("{} · {} · {}", c.name, c.username, c.id)
+                            } else {
+                                c.name.clone()
+                            };
+                            (name, ProfileCharacter(label, cmd, id.clone(), c.id.clone()))
+                        })
+                        .collect();
+                    if items.is_empty() {
+                        items.push(("No characters saved".into(), Back));
+                    }
+                    self.overlay(&format!("{label} • {}", world.name), items);
+                } else {
+                    self.profile_form(label, cmd, world, None)?;
+                }
+            }
+            ProfileCharacter(label, cmd, world_id, character_id) => {
+                let worlds = self.store.load_worlds().map_err(|e| e.to_string())?;
+                let world = worlds
+                    .iter()
+                    .find(|w| w.id == world_id)
+                    .ok_or("World unavailable")?;
+                let character = world
+                    .characters
+                    .iter()
+                    .find(|c| c.id == character_id)
+                    .ok_or("Character unavailable")?;
+                self.profile_form(label, cmd, world, Some(character))?;
+            }
             Form(label, cmd) => {
+                if matches!(
+                    label,
+                    "Edit world" | "Delete world" | "Edit character" | "Delete character"
+                ) {
+                    let worlds = self.store.load_worlds().map_err(|e| e.to_string())?;
+                    let mut items: Items = worlds
+                        .iter()
+                        .map(|world| {
+                            let duplicate = worlds
+                                .iter()
+                                .filter(|other| other.name.eq_ignore_ascii_case(&world.name))
+                                .count()
+                                > 1;
+                            let name = if duplicate {
+                                format!(
+                                    "{} · {}:{} · {}",
+                                    world.name, world.host, world.port, world.id
+                                )
+                            } else {
+                                world.name.clone()
+                            };
+                            (name, ProfileWorld(label, cmd, world.id.clone()))
+                        })
+                        .collect();
+                    if items.is_empty() {
+                        items.push(("No worlds saved".into(), Back));
+                    }
+                    self.overlay("Select world", items);
+                    return Ok(());
+                }
                 if !cmd.contains('<') {
                     let run = Run(cmd, cmd.into());
                     return self.choose(if destructive(label) {
@@ -218,9 +296,9 @@ impl App {
                         run
                     });
                 }
+                let fields = form::Form::for_app(cmd, self);
                 self.overlay(label, vec![]);
-                let o = self.overlay.as_mut().unwrap();
-                o.fields = Some(form::Form::new(cmd));
+                self.overlay.as_mut().unwrap().fields = Some(fields);
             }
             Run(group, cmd) => {
                 let msg = if let Some(address) = cmd.strip_prefix("quick ") {
@@ -273,6 +351,61 @@ impl App {
         }
         Ok(())
     }
+    fn profile_form(
+        &mut self,
+        label: &'static str,
+        cmd: &'static str,
+        world: &WorldProfile,
+        character: Option<&mushr::config::CharacterProfile>,
+    ) -> Result<()> {
+        let target = character.map_or_else(
+            || world.name.clone(),
+            |c| format!("{} / {}", world.name, c.name),
+        );
+        let title = format!("{label} • {target}");
+        if label.starts_with("Delete") {
+            let quote = |s: &str| format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""));
+            let command = match character {
+                Some(c) => format!("character delete {} {}", quote(&world.id), quote(&c.id)),
+                None => format!("world delete {}", quote(&world.id)),
+            };
+            let worlds = self.store.load_worlds().map_err(|e| e.to_string())?;
+            let display = match character {
+                Some(c)
+                    if world
+                        .characters
+                        .iter()
+                        .filter(|other| other.name.eq_ignore_ascii_case(&c.name))
+                        .count()
+                        > 1 =>
+                {
+                    format!("{target} · {} · {}", c.username, c.id)
+                }
+                None if worlds
+                    .iter()
+                    .filter(|other| other.name.eq_ignore_ascii_case(&world.name))
+                    .count()
+                    > 1 =>
+                {
+                    format!("{target} · {}:{} · {}", world.host, world.port, world.id)
+                }
+                _ => target.clone(),
+            };
+            self.overlay(
+                &format!("Delete {display}?"),
+                vec![
+                    ("Cancel".into(), Choice::Back),
+                    ("Confirm delete".into(), Choice::Run(cmd, command)),
+                ],
+            );
+        } else {
+            self.overlay(&title, vec![]);
+            self.overlay.as_mut().unwrap().fields =
+                Some(form::Form::for_profile(cmd, world, character));
+        }
+        Ok(())
+    }
+
     fn reconnect(&mut self, confirm: bool) -> Result<()> {
         let session = self.current()?;
         let profile = session.profile.clone();
@@ -603,7 +736,9 @@ fn dashboard_group(category: &str, label: &str, choice: &Choice) -> &'static str
     match category {
         "Worlds" => match choice {
             Choice::Connect(_) => "Saved worlds",
-            Choice::Form(_, _) => "Manage profiles",
+            Choice::Form(_, _) | Choice::ProfileWorld(..) | Choice::ProfileCharacter(..) => {
+                "Manage profiles"
+            }
             _ => "Connect",
         },
         "Connections" => match choice {
@@ -947,11 +1082,7 @@ impl App {
             } else if let Some(form) = &o.fields {
                 rows[1] = format!("{accent}{}\x1b[0m", clip(&format!("  {}", o.title), w));
                 cursor = form.draw(&mut rows, w);
-                status = if o.title.contains("password") {
-                    " Password stored as plaintext".into()
-                } else {
-                    " ← → Cycle choices    ? Optional    No quotes needed".into()
-                };
+                status = form.hint().into();
             } else if o.dashboard {
                 self.draw_dashboard(o, &mut rows, &accent);
                 status = format!(" {}  ·  {} actions", o.title, o.items.len());
@@ -1430,7 +1561,78 @@ mod tests {
     }
 
     #[test]
-    fn profile_arrows_follow_world_and_reset_character() {
+    fn prefilled_edits_keep_unmodified_profile_values() {
+        let (mut app, _rx, root) = test_app();
+        for cmd in [
+            r#"/world add "The City" mud.example 4201 tls"#,
+            r#"/world edit "The City" login=prompts username-prompt="Name please" password-prompt=Secret"#,
+            r#"/character add "The City" Alice Al auto=true credential=private"#,
+            "/world edit",
+        ] {
+            submit(&mut app, cmd).unwrap();
+        }
+        let original = app.store.load_worlds().unwrap().remove(0);
+        app.key(action("enter")).unwrap();
+        let screen = app.frame().0.join("\n");
+        for value in [
+            "The City",
+            "mud.example",
+            "4201",
+            "‹ tls ›",
+            "‹ prompts ›",
+            "Name please",
+            "Secret",
+        ] {
+            assert!(screen.contains(value), "{screen}");
+        }
+        app.key(Key::Paste(" II".into())).unwrap();
+        app.key(action("up")).unwrap();
+        app.key(action("enter")).unwrap();
+        let mut expected = original.clone();
+        expected.name = "The City II".into();
+        assert_eq!(app.store.load_worlds().unwrap(), [expected.clone()]);
+        submit(&mut app, r#"/character edit "The City II" Alice"#).unwrap();
+        let screen = app.frame().0.join("\n");
+        assert!(screen.contains("Al") && screen.contains("private") && screen.contains("‹ true ›"));
+        for key in ["down", "down", "right", "down", "down", "enter"] {
+            app.key(action(key)).unwrap();
+        }
+        expected.characters[0].auto_login = false;
+        assert_eq!(app.store.load_worlds().unwrap(), [expected.clone()]);
+        submit(&mut app, r#"/world edit "The City II""#).unwrap();
+        app.key(Key::Paste(" unsaved".into())).unwrap();
+        app.key(action("esc")).unwrap();
+        assert_eq!(app.store.load_worlds().unwrap(), [expected]);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn changing_scope_refreshes_values_without_reverting_edits_on_tab() {
+        let (mut app, _rx, root) = test_app();
+        for cmd in [
+            "/world add Town localhost 4201",
+            "/settings history * limit=123",
+            "/settings history Town limit=456",
+            "/settings history",
+        ] {
+            submit(&mut app, cmd).unwrap();
+        }
+        app.key(action("right")).unwrap();
+        assert!(app.frame().0.join("").contains("123"));
+        app.key(action("right")).unwrap();
+        assert!(app.frame().0.join("").contains("456"));
+        app.key(action("tab")).unwrap();
+        app.key(Key::Text('7')).unwrap();
+        for key in ["up", "down", "down", "down", "down", "enter"] {
+            app.key(action(key)).unwrap();
+        }
+        assert_eq!(app.store.load_worlds().unwrap()[0].history.limit, 4567);
+        assert_eq!(app.store.load_settings().unwrap().history.limit, 123);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn profile_selection_and_delete_confirmation() {
         let (mut app, _rx, root) = test_app();
         for cmd in [
             "/world add One localhost 4201",
@@ -1444,17 +1646,32 @@ mod tests {
             .iter()
             .find(|(l, _)| *l == "Edit character")
             .unwrap();
+        app.menu("Worlds");
         app.choose(Choice::Form(label, cmd)).unwrap();
-        for key in ["right", "down", "right"] {
-            app.key(action(key)).unwrap();
-        }
-        assert!(app.frame().0.join("").contains("Alice"));
-        for key in ["up", "right", "down"] {
-            app.key(action(key)).unwrap();
-        }
-        assert!(!app.frame().0.join("").contains("Alice"));
-        app.key(action("left")).unwrap();
-        assert!(app.frame().0.join("").contains("Bob"));
+        assert_eq!(app.overlay.as_ref().unwrap().title, "Select world");
+        app.key(action("enter")).unwrap();
+        assert!(app.overlay.as_ref().unwrap().title.contains("One"));
+        app.key(action("enter")).unwrap();
+        assert!(app.overlay.as_ref().unwrap().title.contains("Alice"));
+        app.key(action("esc")).unwrap();
+        assert!(app.overlay.as_ref().unwrap().title.contains("One"));
+        app.key(action("esc")).unwrap();
+        assert_eq!(app.overlay.as_ref().unwrap().title, "Select world");
+        app.key(action("esc")).unwrap();
+        assert_eq!(app.overlay.as_ref().unwrap().title, "Worlds");
+        let &(label, cmd) = profiles::MENU
+            .iter()
+            .find(|(l, _)| *l == "Delete world")
+            .unwrap();
+        app.choose(Choice::Form(label, cmd)).unwrap();
+        app.key(action("enter")).unwrap();
+        assert_eq!(app.overlay.as_ref().unwrap().title, "Delete One?");
+        app.key(action("esc")).unwrap();
+        assert_eq!(app.store.load_worlds().unwrap().len(), 2);
+        app.key(action("enter")).unwrap();
+        app.key(action("down")).unwrap();
+        app.key(action("enter")).unwrap();
+        assert_eq!(app.store.load_worlds().unwrap().len(), 1);
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -1536,7 +1753,9 @@ mod tests {
         app.key(action("enter")).unwrap();
         assert_eq!(app.editor().text(), "/WORLD ADD home");
         submit(&mut app, "/WoRlD DeLeTe").unwrap();
-        app.key(Key::Paste("home".into())).unwrap();
+        app.key(action("enter")).unwrap();
+        assert_eq!(app.overlay.as_ref().unwrap().title, "Delete My World?");
+        app.key(action("down")).unwrap();
         app.key(action("enter")).unwrap();
         assert!(app.overlay.is_none());
         assert!(profiles::list(&app.store).is_empty());

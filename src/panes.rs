@@ -159,6 +159,28 @@ impl Panes {
     pub fn input_mut(&mut self) -> &mut InputBuffer {
         &mut self.input
     }
+    pub fn edit_scope(&self) -> &str {
+        &self.scope
+    }
+    pub fn timestamps_enabled(&self) -> bool {
+        self.timestamps
+    }
+    pub fn edit_triggers(&self) -> &[crate::automation::TriggerRule] {
+        let rules = match self.scope.as_str() {
+            "global" => Some(&self.registry.global),
+            "world" => self
+                .world
+                .as_ref()
+                .and_then(|w| self.registry.worlds.get(w)),
+            "character" => self
+                .world
+                .as_ref()
+                .and_then(|w| self.registry.characters.get(w))
+                .and_then(|c| self.character.as_ref().and_then(|id| c.get(id))),
+            _ => None,
+        };
+        rules.map_or(&[], |r| r.triggers.as_slice())
+    }
     pub fn title(&self, pane: &str) -> Option<&str> {
         self.titles.get(pane).map(String::as_str)
     }
@@ -785,6 +807,32 @@ mod tests {
     use crate::config::{ConfigPaths, ConfigStore};
     use std::time::{SystemTime, UNIX_EPOCH};
 
+    #[test]
+    fn edit_values_reflect_current_scope_and_pane_state() {
+        let (mut panes, root) = panes();
+        assert_eq!(panes.edit_scope(), "global");
+        assert!(!panes.timestamps_enabled());
+        panes.command("timestamps on").unwrap();
+        panes.command("pane limit 750").unwrap();
+        panes.command("pane title main Main Window").unwrap();
+        panes
+            .command("trigger add page literal hello bell")
+            .unwrap();
+        panes.command("trigger priority page 7").unwrap();
+        panes.command("trigger case page insensitive").unwrap();
+        panes.command("trigger suppress page on").unwrap();
+        assert!(panes.timestamps_enabled());
+        assert_eq!(panes.scrollback_limit(), 750);
+        assert_eq!(panes.title("main"), Some("Main Window"));
+        let trigger = &panes.edit_triggers()[0];
+        assert_eq!(trigger.name, "page");
+        assert_eq!(trigger.priority, 7);
+        assert!(!trigger.case_sensitive);
+        assert!(trigger.suppress);
+        assert!(panes.command("scope world").is_err());
+        assert_eq!(panes.edit_triggers().len(), 1);
+        fs::remove_dir_all(root).unwrap();
+    }
     #[test]
     fn invalid_edits_do_not_poison_persistent_rules() {
         let (mut p, root) = panes();

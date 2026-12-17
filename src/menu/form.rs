@@ -1,9 +1,18 @@
 use super::*;
+#[path = "pane_edit.rs"]
+mod pane_edit;
+#[path = "profile_edit.rs"]
+mod profile_edit;
+#[path = "settings_edit.rs"]
+mod settings_edit;
 
 pub(super) struct Form {
     template: &'static str,
     fields: Vec<(&'static str, InputBuffer)>,
     focus: usize,
+    profile: Option<profile_edit::ProfileEdit>,
+    settings: Option<settings_edit::SettingsEdit>,
+    loaded_target: Option<String>,
 }
 
 impl Form {
@@ -15,6 +24,77 @@ impl Form {
                 .map(|label| (label, InputBuffer::new()))
                 .collect(),
             focus: 0,
+            profile: None,
+            settings: None,
+            loaded_target: None,
+        }
+    }
+
+    pub(super) fn for_app(template: &'static str, app: &App) -> Self {
+        let mut form = Self::new(template);
+        let value = if template.starts_with("input height ") {
+            Some(app.input_height.to_string())
+        } else {
+            app.sessions
+                .get(app.active)
+                .and_then(|s| pane_edit::initial(template, &s.panes))
+        };
+        if let Some(value) = value {
+            form.fields[0].1.set_text(value);
+        }
+        form
+    }
+
+    pub(super) fn set_scope(&mut self, app: &App, scope: &str) -> Result<()> {
+        self.fields[0].1.set_text(scope);
+        self.load_target(&app.store, None, &app.controls)?;
+        self.focus = 1;
+        Ok(())
+    }
+
+    fn load_target(
+        &mut self,
+        store: &ConfigStore,
+        panes: Option<&Panes>,
+        controls: &Controls,
+    ) -> Result<()> {
+        if self.fields.len() < 2 || self.profile.is_some() {
+            return Ok(());
+        }
+        let target = self.fields[0].1.text().to_owned();
+        if self.loaded_target.as_ref() == Some(&target) {
+            return Ok(());
+        }
+        if self.template.starts_with("settings logging ")
+            || self.template.starts_with("settings history ")
+            || self.template.starts_with("protocols ")
+        {
+            if target.is_empty() {
+                return Err("Choose a scope first".into());
+            }
+            self.load_settings(store)?;
+        } else if self.template.starts_with("bind ") {
+            self.fields[1]
+                .1
+                .set_text(controls.binding(&target).unwrap_or_default());
+        } else if let Some(panes) = panes
+            && let Some(value) = pane_edit::value(self.template, panes, &target)
+        {
+            self.fields[1].1.set_text(value);
+        }
+        self.loaded_target = Some(target);
+        Ok(())
+    }
+
+    pub(super) fn hint(&self) -> &'static str {
+        if self.template.starts_with("character password ") {
+            " Password stored as plaintext"
+        } else if self.profile.is_some() {
+            " ← → Cycle choices    Confirm saves changed fields only"
+        } else if self.settings.as_ref().is_some_and(|s| s.inherited) {
+            " Inherited settings • Editing a value creates an override"
+        } else {
+            " ← → Cycle choices    ? Optional    No quotes needed"
         }
     }
 
@@ -22,14 +102,14 @@ impl Form {
         (self.focus + 1).saturating_sub(height - 4)
     }
 
-    fn cycle(&mut self, store: &ConfigStore, forward: bool) -> Result<bool> {
+    fn cycle(&mut self, store: &ConfigStore, panes: Option<&Panes>, forward: bool) -> Result<bool> {
         let Some(&(label, ref editor)) = self.fields.get(self.focus) else {
             return Ok(false);
         };
         let mut current = editor.text();
         let mut options = Vec::new();
         if let Some(fixed) = fields::choices(self.template, label) {
-            if current.is_empty() && fixed == ["plain", "tls"] {
+            if self.profile.is_none() && current.is_empty() && fixed == ["plain", "tls"] {
                 current = "plain";
             }
             options.extend(fixed.iter().map(|s| s.to_string()));
@@ -59,6 +139,13 @@ impl Form {
                         );
                     }
                 }
+            }
+        } else if self.focus == 0
+            && let Some(panes) = panes
+        {
+            options = pane_edit::targets(self.template, panes);
+            if options.is_empty() {
+                return Ok(false);
             }
         } else {
             return Ok(false);
@@ -125,13 +212,23 @@ impl Form {
                 let prefix = format!(
                     "{} {} │ ",
                     if selected { "›" } else { " " },
-                    padded(label, label_width)
+                    padded(
+                        if self.profile.is_some() {
+                            label.trim_end_matches('?')
+                        } else {
+                            label
+                        },
+                        label_width
+                    )
                 );
                 let mask =
                     self.template.starts_with("character password ") && i + 1 == self.fields.len();
                 let (mut line, col) = input_row(editor, &prefix, mask, width);
                 if let Some(options) = fields::choices(self.template, label) {
-                    let text = if editor.text().is_empty() && options == ["plain", "tls"] {
+                    let text = if self.profile.is_none()
+                        && editor.text().is_empty()
+                        && options == ["plain", "tls"]
+                    {
                         "plain"
                     } else if editor.text().is_empty() {
                         "—"
@@ -168,15 +265,28 @@ impl Form {
 
 impl App {
     pub(super) fn form_key(&mut self, key: Key, height: usize) -> Result<()> {
+        let panes = self.sessions.get(self.active).map(|s| &s.panes);
         let o = self.overlay.as_mut().unwrap();
         let form = o.fields.as_mut().unwrap();
         if let Key::Action(a) = &key
             && matches!(a.as_str(), "left" | "right")
-            && form.cycle(&self.store, a == "right")?
+            && form.cycle(&self.store, panes, a == "right")?
         {
+            if form.focus == 0 {
+                form.load_target(&self.store, panes, &self.controls)?;
+            }
             return Ok(());
         }
-        if !form.key(key, height) {
+        let from = form.focus;
+        let submit = form.key(key, height);
+        if from == 0
+            && (submit || form.focus != 0)
+            && let Err(error) = form.load_target(&self.store, panes, &self.controls)
+        {
+            form.focus = 0;
+            return Err(error);
+        }
+        if !submit {
             return Ok(());
         }
         let values = form
@@ -185,9 +295,22 @@ impl App {
             .map(|(_, editor)| editor.text())
             .collect::<Vec<_>>();
         let template = form.template;
-        let command = fields::command(template, &values)?;
+        let command = if let Some(profile) = &form.profile {
+            profile.command(&values)?
+        } else if form.settings.is_some() {
+            form.settings_command(&values)?
+        } else {
+            fields::command(template, &values)?
+        };
+        if command.is_empty() {
+            self.overlay = None;
+            self.notice = "No changes".into();
+            return Ok(());
+        }
         let run = Choice::Run(template, command);
-        if destructive(&o.title) || template.starts_with("character password ") {
+        if (form.profile.is_none() && destructive(&o.title))
+            || template.starts_with("character password ")
+        {
             let title = if destructive(&o.title) {
                 "Confirm change?"
             } else {

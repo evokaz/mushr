@@ -305,6 +305,12 @@ impl Controls {
         }
     }
 
+    pub fn binding(&self, key: &str) -> Option<&str> {
+        self.bindings
+            .get(&normalize_key(key).ok()?)
+            .map(String::as_str)
+    }
+
     pub fn bindings(&self) -> Vec<String> {
         self.bindings
             .iter()

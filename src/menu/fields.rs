@@ -121,11 +121,13 @@ fn spec(cmd: &str) -> Option<(&'static str, Vec<Spec>)> {
 
 pub(super) fn choices(template: &str, label: &str) -> Option<&'static [&'static str]> {
     Some(match label {
-        "Security (plain or tls)?" if template.starts_with("world edit") => &["", "plain", "tls"],
         "Security (plain or tls)?" => &["plain", "tls"],
-        "Login (manual, template or prompts)?" => &["", "manual", "template", "prompts"],
+        "Login (manual, template or prompts)?" => &["manual", "template", "prompts"],
+        "Auto login (true or false)?" if template.starts_with("character edit") => {
+            &["true", "false"]
+        }
         "Auto login (true or false)?" => &["", "true", "false"],
-        "Rotation (daily or connection)?" => &["", "daily", "connection"],
+        "Rotation (daily or connection)?" => &["daily", "connection"],
         "Inherit (on)?" => &["", "on"],
         "Type (literal or regex)" => &["literal", "regex"],
         "Direction (h or v)" => &["h", "v"],
@@ -133,7 +135,7 @@ pub(super) fn choices(template: &str, label: &str) -> Option<&'static [&'static 
         "Scope (global, world or character)" => &["global", "world", "character"],
         "Action" => mushr::controls::ACTIONS,
         "Color" => &["cyan", "green", "magenta", "blue"],
-        _ if label.ends_with("(on or off)?") => &["", "on", "off"],
+        _ if label.ends_with("(on or off)?") => &["on", "off"],
         _ if label.ends_with("(on or off)") => &["on", "off"],
         _ => return None,
     })
@@ -169,6 +171,15 @@ fn generic(cmd: &str) -> Option<(&str, Vec<&'static str>)> {
         labels.push(label);
     }
     (!labels.is_empty()).then_some((prefix, labels))
+}
+
+pub(super) fn edit_keys(template: &str) -> Vec<&'static str> {
+    spec(template)
+        .expect("profile edit template")
+        .1
+        .into_iter()
+        .filter_map(|(_, key, _)| (!key.is_empty()).then_some(key))
+        .collect()
 }
 
 /// Optional fields have a trailing question mark. Values follow this order.

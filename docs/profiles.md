@@ -7,6 +7,12 @@ written into a world profile.
 
 Open Worlds or Settings and choose an action. Use Tab or the Up and Down keys to move between fields. Enter names with spaces directly and select **Confirm** to apply. The examples below show command syntax. When typing slash commands, enclose names containing spaces in double quotes.
 
+## Editing and deleting profiles
+
+Choose **Edit world** or **Delete world**, then select a saved world. For characters, choose the world first and then the character. Edit forms show the current values. **Confirm** saves only your changes. Escape discards the draft and returns to the picker. Deletion starts with **Cancel** selected.
+
+In logging, history and protocol forms, use Left and Right to select a scope or type it and press Tab. The fields show the settings in effect for that scope. Switching scopes replaces the draft. Confirming unchanged values preserves inheritance.
+
 ## World commands
 
 ```text

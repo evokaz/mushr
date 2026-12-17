@@ -616,7 +616,7 @@ fn apply_world_fields(mut world: WorldProfile, fields: &[String]) -> Result<Worl
                     _ => return Err("login must be manual, template, or prompts".into()),
                 }
             }
-            "template" => world.connect_template = Some(value.to_owned()),
+            "template" => world.connect_template = (!value.is_empty()).then(|| value.to_owned()),
             "username-prompt" => world.username_prompt = value.to_owned(),
             "password-prompt" => world.password_prompt = value.to_owned(),
             "directory" => world.logging.directory = (!value.is_empty()).then(|| value.to_owned()),
@@ -674,7 +674,9 @@ fn apply_character_fields(
             "name" => character.name = value.to_owned(),
             "username" => character.username = value.to_owned(),
             "auto" | "auto-login" => character.auto_login = parse_bool(value)?,
-            "credential" => character.credential_key = Some(value.to_owned()),
+            "credential" => {
+                character.credential_key = (!value.is_empty()).then(|| value.to_owned())
+            }
             _ => return Err(format!("unknown character field: {key}")),
         }
     }

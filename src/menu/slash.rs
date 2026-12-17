@@ -364,7 +364,7 @@ impl App {
             "status" => self.action("Toggle status")?,
             "input height" => {
                 if args.is_empty() {
-                    self.slash_form(label, template);
+                    self.choose(Choice::Form(label, template))?;
                 } else {
                     self.notice = self.set_input_height(args)?;
                 }
@@ -420,6 +420,44 @@ impl App {
                     .filter(|&i| i < self.sessions.len())
                     .ok_or("Invalid connection number")?;
                 self.switch(index)
+            }
+            "world edit" | "world delete" | "character edit" | "character delete" => {
+                let targets = parse_command(args).map_err(|e| e.to_string())?;
+                if targets.len() >= required(template) {
+                    self.run_form(template, args)?;
+                } else if let Some(name) = targets.first() {
+                    let worlds = self.store.load_worlds().map_err(|e| e.to_string())?;
+                    let id = profiles::world_id(&worlds, name)?;
+                    if let Some(character) = targets.get(1) {
+                        let world = worlds.iter().find(|w| w.id == id).ok_or("Unknown world")?;
+                        let character = profiles::character_id(world, character)?;
+                        self.choose(Choice::ProfileCharacter(label, template, id, character))?;
+                    } else {
+                        self.choose(Choice::ProfileWorld(label, template, id))?;
+                    }
+                } else {
+                    self.choose(Choice::Form(label, template))?;
+                }
+            }
+            "settings logging" | "settings history" | "protocols" => {
+                let parts = parse_command(args).map_err(|e| e.to_string())?;
+                if parts.len() <= 1 {
+                    let mut form = form::Form::for_app(template, self);
+                    if let Some(scope) = parts.first() {
+                        form.set_scope(self, scope)?;
+                    }
+                    self.overlay(label, vec![]);
+                    self.overlay.as_mut().unwrap().fields = Some(form);
+                } else if parts.len() < required(template) {
+                    self.slash_form(label, template);
+                    self.overlay
+                        .as_mut()
+                        .unwrap()
+                        .edit
+                        .set_text(format!("{args} "));
+                } else {
+                    self.run_form(template, args)?;
+                }
             }
             "world add" | "character add" if args.is_empty() => {
                 self.choose(Choice::Form(label, template))?;
