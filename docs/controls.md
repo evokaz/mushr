@@ -21,7 +21,12 @@ Click a connection or pane to focus it, scroll with the mouse wheel, and drag pa
 
 ## Slash commands
 
-Type `/commands` from the startup Worlds screen or the command editor. Search by syntax or description, or start with a filter such as `/commands alias`. In the command editor, type a partial local command such as `/pane sp` and press Tab to complete it. If several commands match, Tab fills their shared prefix and opens the filtered command list when no more characters are common. Tab never changes arguments after a complete command. Use Up and Down to select a result. Enter inserts the command for editing. Press Enter again to run it, or use Escape to dismiss the search.
+Type `/commands` from the startup Worlds screen or the command editor. Search by syntax or description, or start with a filter such as `/commands alias`. In the command editor, type a partial local command such as `/pane sp` and press Tab to complete it. If several commands match, Tab fills their shared prefix and opens the filtered command list when no more characters are common. Use Up and Down to select a result. Enter inserts the command for editing. Press Enter again to run it, or use Escape to dismiss the search.
+
+Tab also completes arguments from your saved profiles and the active connection. If several values match, Tab fills the shared prefix. Press Tab again to browse the remaining matches. Enter inserts the selected value without running the command.
+
+- **Worlds and characters** — Type `/connect ho` and press Tab to complete `home`. Then type `he` and press Tab to complete `hero`. Only characters saved under the selected world are offered. Press Enter after the world ID to connect without a character.
+- **Panes** — After creating a pane named `Page Inbox`, type `/pane hide Pag` and press Tab to insert `/pane hide "Page Inbox"`. Use `/pane reopen` to complete hidden panes. Tab also completes the pane name for `/pane move`, `/pane swap`, `/pane remove` and `/pane title`. New names and title text are yours to type.
 
 | Task | Examples |
 |---|---|

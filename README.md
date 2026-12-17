@@ -20,7 +20,7 @@ Press **F11** before entering a secret manually if the server doesn't request hi
 
 Type **`/commands`** at startup or in the input line to search menu actions. Try `/commands pane`, select a row with the arrows and press Enter to insert it for editing. You can also type commands directly, such as `/connect home`, `/pane split v Pages` or `/theme green`.
 
-Press **Tab** to complete a partial command. For example, type `/pane spl` and press Tab to get `/pane split`, then add `v Pages` and press Enter.
+Press **Tab** to complete a partial command. For example, type `/pane spl` and press Tab to get `/pane split`, then add `v Pages` and press Enter. Tab also completes saved world and character IDs for `/connect` and existing pane names for commands such as `/pane hide`.
 
 In normal input, a leading slash reserves the line for mushr. Type `//who` to send `/who` to the world. See [slash commands and history](docs/controls.md#slash-commands) for examples and hidden-input behavior.
 

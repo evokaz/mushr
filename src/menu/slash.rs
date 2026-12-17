@@ -11,6 +11,7 @@ pub(super) enum Completion {
     Insert(String),
     /// There is no unique completion. Open the command search filtered by this prefix.
     Search(String),
+    Arguments(Items),
     /// The line is already complete or contains arguments, so leave it alone.
     None,
 }
@@ -86,6 +87,153 @@ pub(super) fn completion(line: &str) -> Completion {
         Completion::Insert(format!("/{prefix}"))
     } else {
         Completion::Search(body.to_owned())
+    }
+}
+
+// Keep the original command and preceding arguments verbatim. Unlike
+// parse_command, this accepts an unfinished quote in the token being typed.
+fn argument_span(line: &str) -> (&str, String, bool) {
+    let mut start = 0;
+    let mut quote = None;
+    let mut escaped = false;
+    let mut token = String::new();
+    for (index, ch) in line.char_indices() {
+        if escaped {
+            token.push(ch);
+            escaped = false;
+        } else if ch == '\\' {
+            escaped = true;
+        } else if quote == Some(ch) {
+            quote = None;
+        } else if quote.is_none() && matches!(ch, '"' | '\'') {
+            quote = Some(ch);
+        } else if quote.is_none() && ch.is_whitespace() {
+            start = index + ch.len_utf8();
+            token.clear();
+        } else {
+            token.push(ch);
+        }
+    }
+    (
+        &line[..start],
+        token,
+        line[start..].starts_with(['"', '\'']),
+    )
+}
+
+fn quote_argument(value: &str, force: bool) -> String {
+    let safe = !value.is_empty()
+        && value
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '.' | ':' | '/'));
+    if safe && !force {
+        value.to_owned()
+    } else {
+        format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
+    }
+}
+
+fn shared_argument_prefix(values: &[String]) -> String {
+    let Some(first) = values.first() else {
+        return String::new();
+    };
+    let mut prefix = first.clone();
+    for value in values.iter().skip(1) {
+        let length = prefix
+            .chars()
+            .zip(value.chars())
+            .take_while(|(a, b)| a.eq_ignore_ascii_case(b))
+            .map(|(ch, _)| ch.len_utf8())
+            .sum();
+        prefix.truncate(length);
+    }
+    prefix
+}
+
+fn argument_values(app: &App, words: &[String]) -> Option<Vec<String>> {
+    match words {
+        [cmd] if cmd.eq_ignore_ascii_case("connect") => Some(
+            app.store
+                .load_worlds()
+                .ok()?
+                .into_iter()
+                .map(|world| world.id)
+                .collect(),
+        ),
+        [cmd, id] if cmd.eq_ignore_ascii_case("connect") => {
+            let world = app
+                .store
+                .load_worlds()
+                .ok()?
+                .into_iter()
+                .find(|world| world.id == *id)?;
+            Some(world.characters.into_iter().map(|c| c.id).collect())
+        }
+        [cmd, action] if cmd.eq_ignore_ascii_case("pane") => {
+            let panes = &app.sessions.get(app.active)?.panes;
+            let action = action.to_ascii_lowercase();
+            Some(
+                panes
+                    .layout()
+                    .pane_ids()
+                    .filter(|&id| match action.as_str() {
+                        "reopen" => panes.hidden(id),
+                        "hide" => id != "main" && !panes.hidden(id),
+                        "remove" => id != "main",
+                        "move" | "swap" => !panes.hidden(id),
+                        "title" => true,
+                        _ => false,
+                    })
+                    .map(str::to_owned)
+                    .collect(),
+            )
+        }
+        _ => None,
+    }
+}
+
+pub(super) fn argument_completion(app: &App, line: &str) -> Completion {
+    let Some(body) = line.strip_prefix('/') else {
+        return Completion::None;
+    };
+    if body.starts_with('/') {
+        return Completion::None;
+    }
+    let (head, typed, quoted) = argument_span(body);
+    let Ok(words) = parse_command(head) else {
+        return Completion::None;
+    };
+    let Some(mut values) = argument_values(app, &words) else {
+        return Completion::None;
+    };
+    let query = typed.to_ascii_lowercase();
+    values.retain(|v| v.to_ascii_lowercase().starts_with(&query));
+    values.sort();
+    values.dedup();
+    let insert = |value: &str| format!("/{head}{} ", quote_argument(value, quoted));
+    match values.as_slice() {
+        [] => Completion::None,
+        [value] => Completion::Insert(insert(value)),
+        _ => {
+            let prefix = shared_argument_prefix(&values);
+            if prefix.len() > typed.len() {
+                let mut partial = quote_argument(&prefix, quoted);
+                if partial.starts_with('"') {
+                    partial.pop();
+                }
+                Completion::Insert(format!("/{head}{partial}"))
+            } else {
+                Completion::Arguments(
+                    values
+                        .into_iter()
+                        .map(|value| {
+                            let choice = Choice::Recall(insert(&value));
+                            (value, choice)
+                        })
+                        .collect(),
+                )
+            }
+        }
     }
 }
 

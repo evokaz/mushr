@@ -21,6 +21,34 @@ def wait_for(text):
 def key(data):
     os.write(master, data)
 
+def check_argument_completion(listener, active):
+    key(b'/pane split v "Page Inbox"\r/pane hide Pag\t')
+    wait_for(b'/pane hide "Page Inbox"')
+    key(b"\r")
+    wait_for(b"Page Inbox hidden")
+    key(b"/pane reopen Pag\t\r")
+    wait_for(b"Page Inbox reopened")
+
+    port = listener.getsockname()[1]
+    key(f"/world add home Local 127.0.0.1 {port} plain\r".encode())
+    wait_for(b"world added: home")
+    key(b"/character add home hero Hero Alice\r")
+    wait_for(b"character added: home/hero")
+    # A similarly named character on another world must not cause ambiguity.
+    key(f"/world add away Away 127.0.0.1 {port} plain\r".encode())
+    wait_for(b"world added: away")
+    key(b"/character add away healer Healer Bob\r")
+    wait_for(b"character added: away/healer")
+    key(b"/connect ho\t")
+    wait_for(b"/connect home ")
+    key(b"he\t")
+    wait_for(b"/connect home hero")
+    assert not select.select([listener, active], [], [], .1)[0]
+    key(b"\r")
+    with listener.accept()[0] as saved:
+        saved.sendall(b"Saved character connected\r\n")
+        wait_for(b"Saved character connected")
+
 with tempfile.TemporaryDirectory() as home, socket.socket() as listener:
     listener.bind(("127.0.0.1", 0))
     listener.listen()
@@ -69,6 +97,7 @@ with tempfile.TemporaryDirectory() as home, socket.socket() as listener:
                 assert not select.select([second], [], [], .1)[0]
                 key(b"\r")
                 assert second.recv(256) == b"north south\r\n"
+                check_argument_completion(listener, second)
                 key(b"\x1b[21~")
                 wait_for(b"Confirm")
                 key(b"\x1b[B\r")

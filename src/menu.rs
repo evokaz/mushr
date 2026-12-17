@@ -459,9 +459,18 @@ impl App {
                 .get(self.active)
                 .is_some_and(Session::sensitive)
         {
-            match slash::completion(self.editor().text()) {
+            let line = self.editor().text().to_owned();
+            let result = match slash::completion(&line) {
+                slash::Completion::None => slash::argument_completion(self, &line),
+                other => other,
+            };
+            match result {
                 slash::Completion::Insert(completed) => self.editor().set_text(completed),
                 slash::Completion::Search(query) => self.local(&format!("commands /{query}"))?,
+                slash::Completion::Arguments(items) => {
+                    self.overlay("Choose argument", items);
+                    self.overlay.as_mut().unwrap().history = true;
+                }
                 slash::Completion::None => {}
             }
             return Ok(());
@@ -796,6 +805,33 @@ mod tests {
         app.key(action("esc")).unwrap();
         submit(&mut app, "/quit").unwrap();
         assert!(!app.quit);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn slash_argument_completion_uses_saved_profiles() {
+        let (mut app, _rx, root) = test_app();
+        profiles::manage(&app.store, "world add home Home example.org 4201 plain").unwrap();
+        profiles::manage(&app.store, "character add home hero Hero Hero auto=false").unwrap();
+        app.editor().set_text("/connect ho");
+        app.key(action("tab")).unwrap();
+        assert_eq!(app.editor().text(), "/connect home ");
+        app.editor().insert_str("he");
+        app.key(action("tab")).unwrap();
+        assert_eq!(app.editor().text(), "/connect home hero ");
+        profiles::manage(&app.store, "world add host Host example.org 4201 plain").unwrap();
+        app.editor().set_text("/connect h");
+        app.key(action("tab")).unwrap();
+        assert_eq!(app.editor().text(), "/connect ho");
+        app.key(action("tab")).unwrap();
+        assert_eq!(app.overlay.as_ref().unwrap().filtered().len(), 2);
+        app.key(action("down")).unwrap();
+        app.key(action("enter")).unwrap();
+        assert_eq!(app.editor().text(), "/connect host ");
+        assert!(app.sessions.is_empty());
+        app.editor().set_text("/connect host he");
+        app.key(action("tab")).unwrap();
+        assert_eq!(app.editor().text(), "/connect host he");
         std::fs::remove_dir_all(root).unwrap();
     }
 

@@ -133,7 +133,7 @@ fn manage_world(store: &ConfigStore, args: &[String]) -> Result<String, String> 
                 .iter()
                 .map(|world| {
                     format!(
-                        "{}\t{}\t{}:{}",
+                        "{} {} {}:{}",
                         world.id, world.name, world.host, world.port
                     )
                 })
@@ -929,6 +929,21 @@ mod tests {
         );
         manage(&store, "character delete ares hero").unwrap();
         assert_eq!(list(&store).len(), 1);
+        let _ = fs::remove_dir_all(store.paths.root);
+    }
+
+    #[test]
+    fn world_list_separates_fields_with_visible_spaces() {
+        let store = store("world-list-spacing");
+        manage(&store, "world add ares Ares mud.example 4201").unwrap();
+        manage(&store, "world add home Home localhost 1234").unwrap();
+        let output = manage(&store, "world list").unwrap();
+        let lines: Vec<_> = output.lines().collect();
+        assert_eq!(
+            lines,
+            ["ares Ares mud.example:4201", "home Home localhost:1234"]
+        );
+        assert!(!output.contains('\t'));
         let _ = fs::remove_dir_all(store.paths.root);
     }
 
