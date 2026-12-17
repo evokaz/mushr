@@ -7,6 +7,8 @@ written into a world profile.
 
 Open Worlds or Settings and choose an action. Use Tab or the Up and Down keys to move between fields. Enter names with spaces directly and select **Confirm** to apply. The examples below show command syntax. When typing slash commands, enclose names containing spaces in double quotes.
 
+In **Add world**, only Name, Host, and Port are required. You can set Login to **template** and enter a connection template, or choose **prompts** and enter the text the server displays for the username and password. Blank fields keep their defaults, including manual login and the prompt strings `name` and `password`.
+
 ## Editing and deleting profiles
 
 Choose **Edit world** or **Delete world**, then select a saved world. For characters, choose the world first and then the character. Edit forms show the current values. **Confirm** saves only your changes. Escape discards the draft and returns to the picker. Deletion starts with **Cancel** selected.
@@ -17,7 +19,7 @@ In logging, history and protocol forms, use Left and Right to select a scope or 
 
 ```text
 world list
-world add <name> <host> <port> [plain|tls]
+world add <name> <host> <port> [plain|tls] [login=<manual|template|prompts>] [template=<text>] [username-prompt=<text>] [password-prompt=<text>]
 world edit <world> name=<name> host=<host> port=<port> security=<plain|tls>
 world edit <world> login=<manual|template|prompts>
 world edit <world> template="connect {name} {password}"

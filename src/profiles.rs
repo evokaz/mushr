@@ -188,7 +188,11 @@ fn normalize(store: &ConfigStore, words: &mut Vec<String>) -> Result<(), String>
     match (words[0].as_str(), words[1].as_str()) {
         ("world", "add") => {
             // Legacy syntax has an extra ID preceding the name.
-            if words.len() == 5 || (words.len() == 6 && words[5].parse::<u16>().is_err()) {
+            if words.len() == 5
+                || words
+                    .get(5)
+                    .is_some_and(|word| word.parse::<u16>().is_err())
+            {
                 let id = generated_id(&words[2], "world", |id| worlds.iter().any(|w| w.id == id));
                 words.insert(2, id);
             }
@@ -271,12 +275,17 @@ fn manage_world(store: &ConfigStore, args: &[String]) -> Result<String, String> 
         }
         "add" => {
             if args.len() < 5 {
-                return Err("usage: world add <name> <host> <port> [plain|tls]".into());
+                return Err(
+                    "usage: world add <name> <host> <port> [plain|tls] [field=value ...]".into(),
+                );
             }
             let mut world = WorldProfile::new(&args[1], &args[2], &args[3], parse_port(&args[4])?);
-            if let Some(security) = args.get(5) {
+            let mut fields = &args[5..];
+            if let Some(security) = fields.first().filter(|value| !value.contains('=')) {
                 world.security = parse_security(security)?;
+                fields = &fields[1..];
             }
+            let world = apply_world_fields(world, fields)?;
             catalog.add(world).map_err(catalog_error)?;
             save_catalog(store, &catalog)?;
             Ok(format!("world added: {}", args[1]))
@@ -1063,6 +1072,38 @@ mod tests {
         );
         manage(&store, "character delete ares hero").unwrap();
         assert_eq!(list(&store).len(), 1);
+        let _ = fs::remove_dir_all(store.paths.root);
+    }
+
+    #[test]
+    fn world_add_accepts_optional_edit_fields() {
+        let store = store("world-add-fields");
+        manage(&store, r#"world add "My World" example.org 4201 tls login=prompts "username-prompt=Name please" password-prompt=Secret"#).unwrap();
+        manage(
+            &store,
+            r#"world add Other localhost 4202 login=template "template=connect {name} {password}""#,
+        )
+        .unwrap();
+        manage(
+            &store,
+            "world add legacy Legacy localhost 4203 plain login=prompts",
+        )
+        .unwrap();
+        let worlds = store.load_worlds().unwrap();
+        let first = worlds.iter().find(|world| world.id == "my-world").unwrap();
+        assert_eq!(first.security, Security::Tls);
+        assert_eq!(first.login_mode, SavedLoginMode::Prompts);
+        assert_eq!(first.username_prompt, "Name please");
+        assert_eq!(first.password_prompt, "Secret");
+        let other = worlds.iter().find(|world| world.id == "other").unwrap();
+        assert_eq!(other.login_mode, SavedLoginMode::Template);
+        assert_eq!(
+            other.connect_template.as_deref(),
+            Some("connect {name} {password}")
+        );
+        assert!(worlds.iter().any(|world| world.id == "legacy"));
+        assert!(manage(&store, "world add Invalid localhost 4204 login=unknown").is_err());
+        assert_eq!(store.load_worlds().unwrap().len(), 3);
         let _ = fs::remove_dir_all(store.paths.root);
     }
 

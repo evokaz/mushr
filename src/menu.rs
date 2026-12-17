@@ -1690,6 +1690,9 @@ mod tests {
             assert!(app.frame().0.join("").contains(&format!("‹ {value} ›")));
         }
         app.key(action("enter")).unwrap();
+        for _ in 0..4 {
+            app.key(action("enter")).unwrap();
+        }
         assert!(profiles::list(&app.store).is_empty());
         let (rows, cursor) = app.frame();
         assert!(cursor.is_none());
@@ -1699,7 +1702,41 @@ mod tests {
             .unwrap();
         app.key(Key::Mouse(5, y, 0, false)).unwrap();
         assert_eq!(app.store.load_worlds().unwrap()[0].security, Security::Tls);
+        assert_eq!(
+            app.store.load_worlds().unwrap()[0].login_mode,
+            mushr::config::LoginMode::Manual
+        );
         assert_eq!(profiles::list(&app.store)[0].0, "My World");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn add_world_saves_optional_login_fields() {
+        let (mut app, _rx, root) = test_app();
+        app.choose(Choice::Form("Add world", profiles::MENU[1].1))
+            .unwrap();
+        for value in ["My World", "localhost", "4201"] {
+            app.key(Key::Paste(value.into())).unwrap();
+            app.key(action("enter")).unwrap();
+        }
+        app.key(action("right")).unwrap();
+        app.key(action("enter")).unwrap();
+        for _ in 0..3 {
+            app.key(action("right")).unwrap();
+        }
+        app.key(action("enter")).unwrap();
+        for value in ["connect $username", "Name please", "Secret"] {
+            app.key(Key::Paste(value.into())).unwrap();
+            app.key(action("enter")).unwrap();
+        }
+        assert!(profiles::list(&app.store).is_empty());
+        app.key(action("enter")).unwrap();
+        let world = app.store.load_worlds().unwrap().remove(0);
+        assert_eq!(world.security, Security::Tls);
+        assert_eq!(world.login_mode, mushr::config::LoginMode::Prompts);
+        assert_eq!(world.connect_template.as_deref(), Some("connect $username"));
+        assert_eq!(world.username_prompt, "Name please");
+        assert_eq!(world.password_prompt, "Secret");
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -1822,9 +1859,15 @@ mod tests {
             app.key(Key::Paste(value.into())).unwrap();
             app.key(action("tab")).unwrap();
         }
+        for _ in 0..3 {
+            app.key(action("right")).unwrap();
+        }
+        for _ in 0..4 {
+            app.key(action("tab")).unwrap();
+        }
         app.key(action("enter")).unwrap();
         for c in [
-            "world edit local login=prompts logging=true commands=true persist=true",
+            "world edit local logging=true commands=true persist=true",
             "character add local Alice Alice auto=true",
             "character password local alice mock_secret",
         ] {

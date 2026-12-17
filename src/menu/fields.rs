@@ -15,6 +15,10 @@ fn spec(cmd: &str) -> Option<(&'static str, Vec<Spec>)> {
                 positional("Host"),
                 positional("Port"),
                 optional("Security (plain or tls)?"),
+                keyed("Login (manual, template or prompts)?", "login"),
+                keyed("Template?", "template"),
+                keyed("Username prompt?", "username-prompt"),
+                keyed("Password prompt?", "password-prompt"),
             ],
         ),
         "world edit <world> <field=value> ..." => (
@@ -122,6 +126,9 @@ fn spec(cmd: &str) -> Option<(&'static str, Vec<Spec>)> {
 pub(super) fn choices(template: &str, label: &str) -> Option<&'static [&'static str]> {
     Some(match label {
         "Security (plain or tls)?" => &["plain", "tls"],
+        "Login (manual, template or prompts)?" if template.starts_with("world add ") => {
+            &["", "manual", "template", "prompts"]
+        }
         "Login (manual, template or prompts)?" => &["manual", "template", "prompts"],
         "Auto login (true or false)?" if template.starts_with("character edit") => {
             &["true", "false"]
@@ -199,7 +206,7 @@ pub(super) fn command(cmd: &str, values: &[&str]) -> Result<String, String> {
         // Only labels are needed for validation in this case.
         return build(prefix, labels.len(), &[], values);
     };
-    if prefix == "world add" && !matches!(values.last(), Some(&("" | "plain" | "tls"))) {
+    if prefix == "world add" && !matches!(values.get(3), Some(&("" | "plain" | "tls"))) {
         return Err("Security must be plain or tls".into());
     }
     if prefix == "quick" {
@@ -355,12 +362,55 @@ mod tests {
     #[test]
     fn world_add_quotes_values() {
         let cmd = "world add <name> <host> <port> [plain|tls]";
-        let result = command(cmd, &["My World", "example.org", "4201", "tls"]).unwrap();
+        let result = command(
+            cmd,
+            &["My World", "example.org", "4201", "tls", "", "", "", ""],
+        )
+        .unwrap();
         assert_eq!(
             parse_command(&result).unwrap(),
             ["world", "add", "My World", "example.org", "4201", "tls"]
         );
-        assert!(command(cmd, &["", "host", "4201", ""]).is_err());
+        assert!(command(cmd, &["", "host", "4201", "", "", "", "", ""]).is_err());
+    }
+
+    #[test]
+    fn world_add_includes_only_supplied_optional_fields() {
+        let cmd = "world add <name> <host> <port> [plain|tls]";
+        let result = command(
+            cmd,
+            &[
+                "Town",
+                "example.org",
+                "4201",
+                "",
+                "prompts",
+                "",
+                "Your name?",
+                "Password please",
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            parse_command(&result).unwrap(),
+            [
+                "world",
+                "add",
+                "Town",
+                "example.org",
+                "4201",
+                "login=prompts",
+                "username-prompt=Your name?",
+                "password-prompt=Password please"
+            ]
+        );
+        assert!(
+            command(
+                cmd,
+                &["Town", "example.org", "4201", "invalid", "", "", "", ""]
+            )
+            .is_err()
+        );
     }
 
     #[test]
