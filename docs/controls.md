@@ -13,7 +13,7 @@ Press F1 to see current bindings. Open F2 → Settings to bind, unbind or reset 
 | Left, Right, Home, End | Move within input |
 | Ctrl+Left, Ctrl+Right | Move by word |
 | Page Up, Page Down, Ctrl+End | Scroll output or return to live output |
-| Ctrl+C | Quit with confirmation |
+| Ctrl+C | Open the quit prompt. Press Ctrl+C again to confirm or Esc to cancel. |
 
 Key names include `f1` through `f12`, `alt-a` through `alt-z`, `alt-0` through `alt-9` and `ctrl-a` through `ctrl-z`. Ctrl+H, Ctrl+I, Ctrl+J and Ctrl+M share terminal codes with Backspace, Tab and Enter. Some terminals reserve additional shortcuts. Use the names in Help for navigation keys and action names.
 

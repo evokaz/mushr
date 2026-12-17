@@ -634,7 +634,7 @@ impl App {
                         .any(|(_, choice)| matches!(choice, Choice::Quit))
                 });
                 if confirming_quit {
-                    return Ok(());
+                    return self.choose(Choice::Quit);
                 }
                 return self.action("quit");
             }
@@ -1999,6 +1999,15 @@ mod tests {
     }
 
     #[test]
+    fn double_ctrl_c_confirms_quit() {
+        let (mut app, _rx, root) = test_app();
+        let keys = app.controls.feed(&[3, 3], false);
+        app.keys(keys);
+        assert!(app.quit);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn ctrl_c_confirms_quit_and_cancel_restores_form() {
         let (mut app, _rx, root) = test_app();
         submit(&mut app, "/world add").unwrap();
@@ -2008,8 +2017,8 @@ mod tests {
         app.keys(keys);
         assert!(!app.quit);
         assert_eq!(app.overlay.as_ref().unwrap().title, "Quit mushr?");
-        app.key(action("interrupt")).unwrap();
         app.key(action("esc")).unwrap();
+        assert!(!app.quit);
         assert_eq!(app.frame(), before);
         app.key(action("interrupt")).unwrap();
         app.key(action("down")).unwrap();
