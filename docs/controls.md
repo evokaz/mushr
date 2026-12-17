@@ -38,7 +38,7 @@ Tab also completes arguments from your saved profiles and the active connection.
 | Customize | `/theme green`, `/status`, `/input height 3`, `/bind alt-m menu`, `/mouse off` |
 | Open menus or exit | `/menu`, `/worlds`, `/settings`, `/help` (shortcuts), `/quit` |
 
-Command names ignore case. Arguments retain their case and follow the same quoting rules as menu forms. Leave arguments out to open the corresponding form. For example, `/pane split` prompts for the direction and optional name. Destructive changes still ask for confirmation. Use `/character password` to open the masked form. Any inline arguments to this command are discarded.
+Command names ignore case. Arguments retain their case and follow the same quoting rules as menu forms. Leave arguments out to open the corresponding form. For example, `/pane split` prompts for the direction and optional name. Slash commands run without confirmation, including deletions and `/quit`. Submitting a slash command form applies the change immediately. Menu actions and F10 keep their confirmations. With automatic login enabled, `/connect` and `/reconnect` can send credentials over plain TCP without warning. Use `/character password` to open the masked form. Enter saves the password as plaintext on disk. Any inline arguments to this command are discarded.
 
 In normal input, only a slash in the first position starts a local command. Unknown commands stay in the editor for correction. Use `//who` to send literal `/who` without alias expansion. Hidden input (F11, `/hide`, or a password prompt) sends the entire line unchanged, including any leading slashes.
 

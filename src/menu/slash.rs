@@ -330,19 +330,17 @@ impl App {
                 return Ok(());
             }
             "connections" | "panes" | "automation" | "settings" | "appearance" => self.menu(label),
-            "menu" | "worlds" | "help" | "quit" => self.action(command)?,
-            "history" | "hide" | "prev" | "next" => {
+            "quit" => self.quit = true,
+            "menu" | "worlds" | "help" => self.action(command)?,
+            "history" | "hide" | "prev" | "next" | "disconnect" | "close" => {
                 self.current()?;
                 self.action(command)?
             }
-            "disconnect" | "reconnect" | "close" => {
-                self.current()?;
-                self.choose(Choice::Confirm(Box::new(Choice::Action(command.into()))))?
-            }
+            "reconnect" => self.reconnect(false)?,
             "status" => self.action("Toggle status")?,
             "input height" => {
                 if args.is_empty() {
-                    self.choose(Choice::Form(label, template))?;
+                    self.slash_form(label, template)?;
                 } else {
                     self.notice = self.set_input_height(args)?;
                 }
@@ -373,7 +371,7 @@ impl App {
                             && p.character.as_ref().map(|c| &c.id) == ids.get(1)
                     })
                     .ok_or("Unknown world or character. Use /connect <world-id> [character-id]")?;
-                self.request_open(profile)?
+                self.request_open(profile, false)?
             }
             "switch" => {
                 self.current()?;
@@ -391,7 +389,7 @@ impl App {
                 self.switch(index)
             }
             "character password" => {
-                self.choose(Choice::Form(label, template))?;
+                self.slash_form(label, template)?;
                 if !args.is_empty() {
                     self.notice =
                         "Inline arguments discarded. Enter details in the masked form.".into()
@@ -402,10 +400,10 @@ impl App {
                     self.current()?;
                 }
                 if !template.contains('<') {
-                    return self.choose(Choice::Form(label, template));
+                    return self.choose(Choice::Run(template, template.into()));
                 }
                 if parse_command(args).map_err(|e| e.to_string())?.len() < required(template) {
-                    self.choose(Choice::Form(label, template))?;
+                    self.slash_form(label, template)?;
                     if !args.is_empty() {
                         self.overlay
                             .as_mut()
@@ -414,21 +412,27 @@ impl App {
                             .set_text(format!("{args} "));
                     }
                 } else {
-                    self.run_form(label, template, args)?
+                    self.run_form(template, args, false)?
                 }
             }
         }
         Ok(())
     }
 
+    fn slash_form(&mut self, label: &'static str, template: &'static str) -> Result<()> {
+        self.choose(Choice::Form(label, template))?;
+        self.overlay.as_mut().unwrap().slash_form = true;
+        Ok(())
+    }
+
     pub(super) fn run_form(
         &mut self,
-        label: &str,
         template: &'static str,
         args: &str,
+        confirm: bool,
     ) -> Result<()> {
         let run = Choice::Run(template, format!("{} {args}", name(template)));
-        if destructive(label) || name(template) == "character password" {
+        if confirm {
             let title = if name(template) == "character password" {
                 "Save plaintext password on disk?"
             } else {

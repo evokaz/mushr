@@ -19,6 +19,7 @@ pub(super) struct Overlay {
     index: usize,
     edit: InputBuffer,
     form: Option<&'static str>,
+    slash_form: bool,
     history: bool,
     back: Option<Box<Self>>,
 }
@@ -82,6 +83,7 @@ impl App {
             index: 0,
             edit: InputBuffer::new(),
             form: None,
+            slash_form: false,
             history: false,
             back: self.overlay.take().map(Box::new),
         })
@@ -192,7 +194,7 @@ impl App {
                     .into_iter()
                     .nth(i)
                     .ok_or("World unavailable")?;
-                self.request_open(p)?
+                self.request_open(p, true)?
             }
             Switch(i) => {
                 self.overlay = None;
@@ -265,8 +267,16 @@ impl App {
         }
         Ok(())
     }
-    fn request_open(&mut self, p: Profile) -> Result<()> {
-        if p.world.security == Security::Plain && p.character.as_ref().is_some_and(|c| c.auto_login)
+    fn reconnect(&mut self, confirm: bool) -> Result<()> {
+        let session = self.current()?;
+        let profile = session.profile.clone();
+        let _ = session.tx.try_send(Command::Close);
+        self.request_open(profile, confirm)
+    }
+    fn request_open(&mut self, p: Profile, confirm: bool) -> Result<()> {
+        if confirm
+            && p.world.security == Security::Plain
+            && p.character.as_ref().is_some_and(|c| c.auto_login)
         {
             self.overlay(
                 "Plain TCP exposes your password",
@@ -328,11 +338,7 @@ impl App {
                 let s = self.current()?;
                 let _ = s.tx.try_send(Command::Close);
             }
-            "reconnect" => {
-                let p = self.current()?.profile.clone();
-                let _ = self.current()?.tx.try_send(Command::Close);
-                self.request_open(p)?
-            }
+            "reconnect" => self.reconnect(true)?,
             "hide" => {
                 let s = self.current()?;
                 s.hidden = !s.hidden;
@@ -467,9 +473,9 @@ impl App {
             }
             if select {
                 if let Some(template) = o.form {
-                    let label = o.title.clone();
+                    let confirm = !o.slash_form && (destructive(&o.title) || o.mask());
                     let args = o.edit.text().to_owned();
-                    self.run_form(&label, template, &args)?;
+                    self.run_form(template, &args, confirm)?;
                 } else if let Some((_, c)) = o.filtered().get(o.index) {
                     let choice = c.clone();
                     self.choose(choice)?
@@ -616,7 +622,9 @@ impl App {
                 if !hint.is_empty() && y + 2 < h - 2 {
                     rows[y + 2] = clip(&format!(" Example   {hint}"), w)
                 }
-                status = if o.mask() {
+                status = if o.mask() && o.slash_form {
+                    "Password stored as plaintext • Enter to save".into()
+                } else if o.mask() {
                     "Password stored as plaintext • Enter to review".into()
                 } else {
                     "Quote values containing spaces • Enter to apply".into()
@@ -1036,15 +1044,17 @@ mod tests {
             .unwrap();
         app.key(action("enter")).unwrap();
         assert_eq!(profiles::list(&app.store)[0].0, "My World");
-        submit(&mut app, "/WoRlD DeLeTe home").unwrap();
-        app.key(action("esc")).unwrap();
-        assert_eq!(profiles::list(&app.store).len(), 1);
         submit(&mut app, "/recent").unwrap();
         app.key(action("enter")).unwrap();
-        assert_eq!(app.editor().text(), "/WoRlD DeLeTe home");
+        assert_eq!(app.editor().text(), "/WORLD ADD home");
+        submit(&mut app, "/WoRlD DeLeTe").unwrap();
+        app.key(Key::Paste("home".into())).unwrap();
         app.key(action("enter")).unwrap();
-        app.key(action("down")).unwrap();
-        app.key(action("enter")).unwrap();
+        assert!(app.overlay.is_none());
+        assert!(profiles::list(&app.store).is_empty());
+        submit(&mut app, "/world add home Home localhost 1234").unwrap();
+        submit(&mut app, "/WoRlD DeLeTe home").unwrap();
+        assert!(app.overlay.is_none());
         assert!(profiles::list(&app.store).is_empty());
         app.editor()
             .set_text("/CHARACTER password home id dont_save");
@@ -1054,8 +1064,11 @@ mod tests {
         assert!(form.mask() && form.edit.text().is_empty());
         assert!(!app.recent.iter().any(|s| s.contains("dont_save")));
         app.key(action("esc")).unwrap();
-        submit(&mut app, "/quit").unwrap();
+        app.key(action("quit")).unwrap();
         assert!(!app.quit);
+        app.key(action("esc")).unwrap();
+        submit(&mut app, "/quit").unwrap();
+        assert!(app.quit);
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -1130,9 +1143,8 @@ mod tests {
             sock.write_all(b"mock_secret\r\nDone\r\n").unwrap();
         });
         submit(&mut app, "/connect test alice").unwrap();
-        assert!(app.sessions.is_empty());
-        app.key(action("down")).unwrap();
-        app.key(action("enter")).unwrap();
+        assert_eq!(app.sessions.len(), 1);
+        assert!(app.overlay.is_none());
         app.menu("Menu");
         let mut sent = false;
         loop {
