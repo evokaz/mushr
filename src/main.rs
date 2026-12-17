@@ -93,7 +93,9 @@ impl Session {
     fn submit(&mut self) -> Result<()> {
         let raw = self.editor.text().to_owned();
         let sensitive = self.sensitive() || self.player.redact(&raw) != raw;
-        let out = if sensitive {
+        let out = if !self.sensitive() && raw.starts_with("//") {
+            raw[1..].to_owned()
+        } else if sensitive {
             raw.clone()
         } else {
             self.panes.expand(&raw)?
@@ -192,6 +194,8 @@ impl Session {
     }
 }
 struct App {
+    offline: InputBuffer,
+    recent: mushr::input::CommandHistory,
     pending: Option<Profile>,
     store: ConfigStore,
     controls: Controls,
@@ -346,6 +350,8 @@ fn main() -> io::Result<()> {
         .and_then(|b| serde_json::from_slice::<(u8, bool)>(&b).ok())
         .unwrap_or((36, true));
     let mut app = App {
+        offline: InputBuffer::new(),
+        recent: mushr::input::CommandHistory::new(100),
         pending: None,
         store,
         controls,

@@ -1,4 +1,5 @@
 use super::*;
+mod slash;
 #[derive(Clone)]
 enum Choice {
     Menu(&'static str),
@@ -6,7 +7,7 @@ enum Choice {
     Connect(usize),
     Switch(usize),
     Form(&'static str, &'static str),
-    Run(String),
+    Run(&'static str, String),
     Recall(String),
     Confirm(Box<Choice>),
     Back,
@@ -141,10 +142,7 @@ impl App {
             "Settings" => {
                 items.push((
                     "Connection protocols".into(),
-                    Form(
-                        "Connection protocols",
-                        "protocols <world-id or *> <GMCP on|off> <MCCP2 on|off>",
-                    ),
+                    Form("Connection protocols", slash::PROTOCOLS),
                 ));
                 items.push(("Appearance".into(), Menu("Appearance")));
                 items.push(("Keyboard shortcuts".into(), Menu("Help")));
@@ -197,7 +195,7 @@ impl App {
                 self.switch(i)
             }
             Recall(text) => {
-                self.current()?.editor.set_text(text);
+                self.editor().set_text(text);
                 self.overlay = None
             }
             Action(a) => {
@@ -206,7 +204,7 @@ impl App {
             }
             Form(label, cmd) => {
                 if !cmd.contains('<') {
-                    let run = Run(cmd.into());
+                    let run = Run(cmd, cmd.into());
                     return self.choose(if destructive(label) {
                         Confirm(Box::new(run))
                     } else {
@@ -218,25 +216,15 @@ impl App {
                 o.form = Some(cmd);
                 o.edit.clear()
             }
-            Run(cmd) => {
-                let group = self
-                    .overlay
-                    .as_ref()
-                    .and_then(|o| o.form.or_else(|| o.back.as_ref().and_then(|b| b.form)));
+            Run(group, cmd) => {
                 let msg = if let Some(address) = cmd.strip_prefix("quick ") {
                     self.quick(address.trim())?;
                     String::new()
                 } else if let Some(args) = cmd.strip_prefix("protocols ") {
                     network::configure(&self.store, args)?
-                } else if controls::MENU
-                    .iter()
-                    .any(|&(_, t)| group == Some(t) || t == cmd)
-                {
+                } else if controls::MENU.iter().any(|&(_, t)| group == t) {
                     self.controls.command(&cmd)?
-                } else if profiles::MENU
-                    .iter()
-                    .any(|&(_, t)| group == Some(t) || t == cmd)
-                {
+                } else if profiles::MENU.iter().any(|&(_, t)| group == t) {
                     profiles::manage(&self.store, &cmd)?
                 } else {
                     let active = self.active;
@@ -303,10 +291,7 @@ impl App {
             "menu" => self.menu("Menu"),
             "worlds" => self.menu("Worlds"),
             "help" => self.menu("Help"),
-            "quick" => self.choose(Choice::Form(
-                "Connect",
-                "quick <host:port or tls://host:port>",
-            ))?,
+            "quick" => self.choose(Choice::Form("Connect", slash::QUICK))?,
             "accept" => {
                 let p = self.pending.take().ok_or("Select a character")?;
                 self.open(p)?
@@ -364,7 +349,7 @@ impl App {
                     -d
                 })
             }
-            "enter" => self.current()?.submit()?,
+            "enter" => self.submit_line()?,
             "Green" | "Cyan" | "Magenta" | "Blue" | "Toggle status" => {
                 match a {
                     "Green" => self.theme = 32,
@@ -386,11 +371,7 @@ impl App {
                     self.switch(i.saturating_sub(1))
                 }
             }
-            _ => {
-                if let Ok(s) = self.current() {
-                    edit(&mut s.editor, Key::Action(a.into()))
-                }
-            }
+            _ => edit(self.editor(), Key::Action(a.into())),
         }
         Ok(())
     }
@@ -413,6 +394,18 @@ impl App {
                 self.overlay = None;
                 return self.action(a);
             }
+        }
+        // A slash at the startup picker starts the offline editor immediately.
+        if self.sessions.is_empty()
+            && self
+                .overlay
+                .as_ref()
+                .is_some_and(|o| o.title == "Worlds" && o.back.is_none())
+            && (matches!(key, Key::Text('/'))
+                || matches!(&key, Key::Paste(s) if s.starts_with('/')))
+        {
+            self.overlay = None;
+            self.offline.clear();
         }
         if let Some(o) = &mut self.overlay {
             let n = o.filtered().len();
@@ -450,28 +443,26 @@ impl App {
             }
             if select {
                 if let Some(template) = o.form {
-                    let cmd = format!("{}{}", template.split_once('<').unwrap().0, o.edit.text());
-                    if destructive(&o.title) || o.mask() {
-                        let t = if o.mask() {
-                            "Save plaintext password on disk?"
-                        } else {
-                            "Confirm change?"
-                        };
-                        self.overlay(
-                            t,
-                            vec![
-                                ("Cancel".into(), Choice::Back),
-                                ("Confirm".into(), Choice::Run(cmd)),
-                            ],
-                        );
-                        self.overlay.as_mut().unwrap().form = None;
-                    } else {
-                        self.choose(Choice::Run(cmd))?
-                    }
+                    let label = o.title.clone();
+                    let args = o.edit.text().to_owned();
+                    self.run_form(&label, template, &args)?;
                 } else if let Some((_, c)) = o.filtered().get(o.index) {
                     let choice = c.clone();
                     self.choose(choice)?
                 }
+            }
+            return Ok(());
+        }
+        if matches!(&key, Key::Action(a) if a == "tab")
+            && !self
+                .sessions
+                .get(self.active)
+                .is_some_and(Session::sensitive)
+        {
+            match slash::completion(self.editor().text()) {
+                slash::Completion::Insert(completed) => self.editor().set_text(completed),
+                slash::Completion::Search(query) => self.local(&format!("commands /{query}"))?,
+                slash::Completion::None => {}
             }
             return Ok(());
         }
@@ -494,7 +485,7 @@ impl App {
                     s.panes.mouse(x, y - 1, b, r)
                 }
             }
-            k => edit(&mut self.current()?.editor, k),
+            k => edit(self.editor(), k),
         }
         Ok(())
     }
@@ -598,7 +589,9 @@ impl App {
                     "Quote values containing spaces • Enter to apply".into()
                 };
             } else {
-                status = if o.history {
+                status = if o.title == "Worlds" && self.sessions.is_empty() && o.back.is_none() {
+                    "/commands  Search commands     F1  Shortcuts     F2  Menu".into()
+                } else if o.history {
                     "Type to filter • Enter restores a command".into()
                 } else {
                     "Tab  Next item     F1  Shortcuts     F2  Menu".into()
@@ -649,13 +642,20 @@ impl App {
             let (line, col) = input_row(
                 &s.editor,
                 if s.sensitive() { "Hidden › " } else { "› " },
-                s.sensitive(),
+                s.sensitive() || slash::password(s.editor.text()),
                 w,
             );
             rows[h - 1] = line;
             cursor = Some((col, h - 1))
         } else {
-            rows[2] = clip(" Open the menu to connect to a world.", w)
+            rows[2] = clip(
+                " Type /commands for local commands or press F3 to connect.",
+                w,
+            );
+            let (line, col) =
+                input_row(&self.offline, "› ", slash::password(self.offline.text()), w);
+            rows[h - 1] = line;
+            cursor = Some((col, h - 1))
         }
         if !self.notice.is_empty() {
             status = self.notice.clone()
@@ -694,9 +694,7 @@ mod tests {
     fn action(a: &str) -> Key {
         Key::Action(a.to_owned())
     }
-    #[test]
-    #[ignore = "requires loopback access"]
-    fn saved_character_session() {
+    fn test_app() -> (App, Receiver<Event>, std::path::PathBuf) {
         let root = std::env::temp_dir().join(format!(
             "mushr-app-{}-{}",
             std::process::id(),
@@ -707,10 +705,10 @@ mod tests {
         ));
         let store = ConfigStore::new(ConfigPaths::new(&root));
         store.ensure_directories().unwrap();
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
         let (tx, rx) = mpsc::sync_channel(128);
-        let mut app = App {
+        let app = App {
+            offline: InputBuffer::new(),
+            recent: mushr::input::CommandHistory::new(100),
             pending: None,
             controls: Controls::new(&store).unwrap(),
             store,
@@ -725,6 +723,88 @@ mod tests {
             theme: 36,
             show_status: true,
         };
+        (app, rx, root)
+    }
+    fn submit(app: &mut App, line: &str) -> Result<()> {
+        app.editor().set_text(line);
+        app.key(action("enter"))
+    }
+
+    #[test]
+    fn offline_slash_commands() {
+        let (mut app, _rx, root) = test_app();
+        assert!(app.frame().1.is_some());
+        app.menu("Worlds");
+        app.key(Key::Text('/')).unwrap();
+        assert_eq!(app.editor().text(), "/");
+        assert!(app.overlay.is_none());
+        app.editor().set_text("/pane sp");
+        app.key(action("tab")).unwrap();
+        assert_eq!(app.editor().text(), "/pane split ");
+        app.editor().set_text("/pane s");
+        app.key(action("tab")).unwrap();
+        assert_eq!(app.overlay.as_ref().unwrap().title, "Search commands");
+        assert_eq!(app.overlay.as_ref().unwrap().edit.text(), "/pane s");
+        assert_eq!(app.overlay.as_ref().unwrap().filtered().len(), 2);
+        app.key(action("esc")).unwrap();
+        app.editor().set_text("/settings sh");
+        app.key(action("tab")).unwrap();
+        assert_eq!(app.editor().text(), "/settings show ");
+        app.editor().set_text("/world add home");
+        app.key(action("tab")).unwrap();
+        assert_eq!(app.editor().text(), "/world add home");
+        assert!(
+            submit(&mut app, "/unknown")
+                .unwrap_err()
+                .contains("/commands")
+        );
+        assert!(
+            submit(&mut app, "/pane next")
+                .unwrap_err()
+                .contains("Connect")
+        );
+        submit(&mut app, "/commands pane").unwrap();
+        app.key(Key::Paste(" split".into())).unwrap();
+        app.key(action("enter")).unwrap();
+        assert_eq!(app.editor().text(), "/pane split ");
+        submit(&mut app, "/commands").unwrap();
+        app.key(action("esc")).unwrap();
+        assert!(app.overlay.is_none());
+        submit(&mut app, "/WORLD ADD home").unwrap();
+        assert_eq!(app.overlay.as_ref().unwrap().edit.text(), "home ");
+        app.key(Key::Paste(r#""My World" localhost 1234"#.into()))
+            .unwrap();
+        app.key(action("enter")).unwrap();
+        assert_eq!(profiles::list(&app.store)[0].0, "My World");
+        submit(&mut app, "/WoRlD DeLeTe home").unwrap();
+        app.key(action("esc")).unwrap();
+        assert_eq!(profiles::list(&app.store).len(), 1);
+        submit(&mut app, "/recent").unwrap();
+        app.key(action("enter")).unwrap();
+        assert_eq!(app.editor().text(), "/WoRlD DeLeTe home");
+        app.key(action("enter")).unwrap();
+        app.key(action("down")).unwrap();
+        app.key(action("enter")).unwrap();
+        assert!(profiles::list(&app.store).is_empty());
+        app.editor()
+            .set_text("/CHARACTER password home id dont_save");
+        assert!(!app.frame().0.join("").contains("dont_save"));
+        app.key(action("enter")).unwrap();
+        let form = app.overlay.as_ref().unwrap();
+        assert!(form.mask() && form.edit.text().is_empty());
+        assert!(!app.recent.iter().any(|s| s.contains("dont_save")));
+        app.key(action("esc")).unwrap();
+        submit(&mut app, "/quit").unwrap();
+        assert!(!app.quit);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires loopback access"]
+    fn saved_character_session() {
+        let (mut app, rx, root) = test_app();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
         app.menu("Worlds");
         app.choose(Choice::Form(
             "Add world",
@@ -762,7 +842,7 @@ mod tests {
             }
             sock.write_all(b"mock_secret\r\nDone\r\n").unwrap();
         });
-        app.choose(Choice::Connect(1)).unwrap();
+        submit(&mut app, "/connect test alice").unwrap();
         assert!(app.sessions.is_empty());
         app.key(action("down")).unwrap();
         app.key(action("enter")).unwrap();
@@ -783,11 +863,8 @@ mod tests {
             {
                 assert!(app.overlay.is_some());
                 app.key(action("esc")).unwrap();
-                app.current()
-                    .unwrap()
-                    .panes
-                    .command("alias add at attack $*")
-                    .unwrap();
+                submit(&mut app, "/alias add at attack $*").unwrap();
+                assert!(app.current().unwrap().editor.history().is_empty());
                 app.key(Key::Paste("at goblin".into())).unwrap();
                 app.key(action("enter")).unwrap();
                 sent = true;
@@ -815,6 +892,7 @@ mod tests {
                 all.push_str(&std::fs::read_to_string(entry.unwrap().path()).unwrap())
             }
             assert!(!all.contains("mock_secret"));
+            assert!(!all.contains("/alias"));
             assert!(all.contains("goblin"), "{dir} missing command");
         }
         std::fs::remove_dir_all(root).unwrap();

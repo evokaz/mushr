@@ -16,6 +16,14 @@ Choose **Quick connect** and enter a host and port. Use `tls://host:port` for ce
 
 Press **F11** before entering a secret manually if the server doesn't request hidden input. Hidden commands bypass aliases, command history and outgoing transcripts. Use **F10** to quit with confirmation.
 
+## Slash commands
+
+Type **`/commands`** at startup or in the input line to search menu actions. Try `/commands pane`, select a row with the arrows and press Enter to insert it for editing. You can also type commands directly, such as `/connect home`, `/pane split v Pages` or `/theme green`.
+
+Press **Tab** to complete a partial command. For example, type `/pane spl` and press Tab to get `/pane split`, then add `v Pages` and press Enter.
+
+In normal input, a leading slash reserves the line for mushr. Type `//who` to send `/who` to the world. See [slash commands and history](docs/controls.md#slash-commands) for examples and hidden-input behavior.
+
 ## Reference
 
 - [Worlds, characters, transcripts and persistent history](docs/profiles.md)

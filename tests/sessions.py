@@ -36,6 +36,15 @@ with tempfile.TemporaryDirectory() as home, socket.socket() as listener:
             first.settimeout(4)
             first.sendall(b"First session\r\n")
             wait_for(b"First session")
+            key(b"/unknown\r")
+            wait_for(b"Try /commands")
+            key(b"\x7f" * len("/unknown") + b"/pane spl\t")
+            wait_for(b"/pane split")
+            assert not select.select([first], [], [], .1)[0]
+            key(b"\x7f" * len("/pane split ") + b"/theme green\r//who\r")
+            assert first.recv(256) == b"/who\r\n"
+            key(b"\x1b[23~/swi\t\r")
+            assert first.recv(256) == b"/swi\r\n"
             key(b"draft\x1b[20~")
             wait_for(b"Connect")
             key(address.encode() + b"\r")
@@ -49,7 +58,9 @@ with tempfile.TemporaryDirectory() as home, socket.socket() as listener:
                 wait_for("●".encode())
                 key(b"\x1b")
                 wait_for(b"Second session")
-                key(b"\x1b[18~")
+                key(b"/swi\t")
+                wait_for(b"/switch")
+                key(b"1\r")
                 wait_for(b"background done")
                 key(b"\r")
                 assert first.recv(256) == b"draft\r\n"

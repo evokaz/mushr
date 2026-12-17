@@ -18,3 +18,23 @@ Press F1 to see current bindings. Open F2 → Settings to bind, unbind or reset 
 Key names include `f1` through `f12`, `alt-a` through `alt-z`, `alt-0` through `alt-9` and `ctrl-a` through `ctrl-z`. Ctrl+H, Ctrl+I, Ctrl+J and Ctrl+M share terminal codes with Backspace, Tab and Enter. Some terminals reserve additional shortcuts. Use the names in Help for navigation keys and action names.
 
 Click a connection or pane to focus it, scroll with the mouse wheel, and drag pane dividers to resize. Disable mouse input in Settings to use the terminal’s own selection and scrolling. Changes are saved in `keybindings.json` in the mushr configuration directory.
+
+## Slash commands
+
+Type `/commands` from the startup Worlds screen or the command editor. Search by syntax or description, or start with a filter such as `/commands alias`. In the command editor, type a partial local command such as `/pane sp` and press Tab to complete it. If several commands match, Tab fills their shared prefix and opens the filtered command list when no more characters are common. Tab never changes arguments after a complete command. Use Up and Down to select a result. Enter inserts the command for editing. Press Enter again to run it, or use Escape to dismiss the search.
+
+| Task | Examples |
+|---|---|
+| Save and open a world | `/world add home "My World" example.org 4201 tls`, `/connect home`, `/connect home hero` |
+| Connect without saving | `/quick tls://example.org:4201` |
+| Manage connections | `/connections`, `/switch 2` (second tab), `/prev`, `/next`, `/disconnect`, `/reconnect`, `/close` |
+| Manage panes | `/pane split v Pages`, `/pane next`, `/pane history`, `/scroll live` |
+| Automate | `/alias add at attack $*`, `/trigger add pages literal "pages you:" move:Pages bell`, `/trigger list` |
+| Customize | `/theme green`, `/status`, `/bind alt-m menu`, `/mouse off` |
+| Open menus or exit | `/menu`, `/worlds`, `/settings`, `/help` (shortcuts), `/quit` |
+
+Command names ignore case. Arguments retain their case and follow the same quoting rules as menu forms. Leave arguments out to open the corresponding form. For example, `/pane split` prompts for the direction and optional name. Destructive changes still ask for confirmation. Use `/character password` to open the masked form. Any inline arguments to this command are discarded.
+
+In normal input, only a slash in the first position starts a local command. Unknown commands stay in the editor for correction. Use `//who` to send literal `/who` without alias expansion. Hidden input (F11, `/hide`, or a password prompt) sends the entire line unchanged, including any leading slashes.
+
+Use `/recent` to search up to 100 local commands shared across tabs until you quit. Local commands stay out of world history and outgoing transcripts. Use `/history` or F4 for the active world's input history.
