@@ -1,0 +1,21 @@
+[package]
+name = "mushr"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+description = "A terminal client for MUSH, MUD and MUX worlds"
+
+[dependencies]
+unicode-width = "0.2"
+unicode-segmentation = "1.13"
+miniz_oxide = "0.8"
+regex = "1.13"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+native-tls = "0.2"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console","Win32_Security_Authorization","Win32_Storage_FileSystem"] }

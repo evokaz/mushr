@@ -1,0 +1,583 @@
+//! Persistent mushr configuration.
+//!
+//! Configuration is deliberately kept in a few small, human-readable JSON files.
+//! Secrets live in a separate file so exporting or sharing `worlds.json` does not
+//! accidentally disclose passwords. Files are written through a same-directory
+//! temporary file and rename, which keeps a completed previous file available when
+//! a process is interrupted during a save.
+
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use std::{
+    collections::BTreeMap,
+    fs::{self, File, OpenOptions},
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+pub const CONFIG_VERSION: u32 = 1;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+#[derive(Default)]
+pub enum LoginMode {
+    #[default]
+    Manual,
+    Template,
+    Prompts,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+#[derive(Default)]
+pub enum Security {
+    #[default]
+    Plain,
+    Tls,
+}
+
+#[derive(Default, Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum LogRotation {
+    #[default]
+    PerConnection,
+    Daily,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LoggingConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_log_timestamps")]
+    pub timestamps: bool,
+    #[serde(default)]
+    pub include_commands: bool,
+    #[serde(default)]
+    pub preserve_ansi: bool,
+    #[serde(default)]
+    pub directory: Option<String>,
+    /// Optional filename template. `{world}` and `{character}` are replaced
+    /// before the path is sanitized.
+    #[serde(default)]
+    pub filename: Option<String>,
+    #[serde(default)]
+    pub rotation: LogRotation,
+}
+
+fn default_log_timestamps() -> bool {
+    true
+}
+
+impl Default for LoggingConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            timestamps: true,
+            include_commands: false,
+            preserve_ansi: false,
+            directory: None,
+            filename: None,
+            rotation: LogRotation::PerConnection,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct HistoryConfig {
+    #[serde(default = "default_history_limit")]
+    pub limit: usize,
+    #[serde(default)]
+    pub persist: bool,
+}
+
+fn default_history_limit() -> usize {
+    1_000
+}
+
+impl Default for HistoryConfig {
+    fn default() -> Self {
+        Self {
+            limit: default_history_limit(),
+            persist: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CharacterProfile {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub username: String,
+    /// Key into `credentials.json`; the password itself is never persisted here.
+    #[serde(default)]
+    pub credential_key: Option<String>,
+    #[serde(default)]
+    pub auto_login: bool,
+    /// Character-level overrides. `None` inherits the world setting.
+    #[serde(default)]
+    pub logging: Option<LoggingConfig>,
+    #[serde(default)]
+    pub history: Option<HistoryConfig>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WorldProfile {
+    pub id: String,
+    pub name: String,
+    pub host: String,
+    pub port: u16,
+    #[serde(default)]
+    pub security: Security,
+    #[serde(default)]
+    pub login_mode: LoginMode,
+    /// A template such as `connect {name} {password}` for MUSH/MUX worlds.
+    #[serde(default)]
+    pub connect_template: Option<String>,
+    #[serde(default = "default_username_prompt")]
+    pub username_prompt: String,
+    #[serde(default = "default_password_prompt")]
+    pub password_prompt: String,
+    #[serde(default)]
+    pub characters: Vec<CharacterProfile>,
+    #[serde(default)]
+    pub logging: LoggingConfig,
+    #[serde(default = "default_true")]
+    pub inherit_logging: bool,
+    #[serde(default)]
+    pub history: HistoryConfig,
+    #[serde(default = "default_true")]
+    pub inherit_history: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Default, Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct GlobalSettings {
+    #[serde(default)]
+    pub logging: LoggingConfig,
+    #[serde(default)]
+    pub history: HistoryConfig,
+}
+
+fn default_username_prompt() -> String {
+    "name".to_owned()
+}
+fn default_password_prompt() -> String {
+    "password".to_owned()
+}
+
+impl WorldProfile {
+    pub fn new(
+        id: impl Into<String>,
+        name: impl Into<String>,
+        host: impl Into<String>,
+        port: u16,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            name: name.into(),
+            host: host.into(),
+            port,
+            security: Security::Plain,
+            login_mode: LoginMode::Manual,
+            connect_template: None,
+            username_prompt: default_username_prompt(),
+            password_prompt: default_password_prompt(),
+            characters: Vec::new(),
+            logging: LoggingConfig::default(),
+            inherit_logging: true,
+            history: HistoryConfig::default(),
+            inherit_history: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Credential {
+    pub password: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct ConfigFile<T> {
+    pub version: u32,
+    pub data: T,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct CredentialsFile {
+    pub credentials: BTreeMap<String, Credential>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfigPaths {
+    pub root: PathBuf,
+}
+
+impl ConfigPaths {
+    pub fn new(root: impl Into<PathBuf>) -> Self {
+        Self { root: root.into() }
+    }
+
+    pub fn default_location() -> Self {
+        Self::new(default_config_directory())
+    }
+    pub fn worlds(&self) -> PathBuf {
+        self.root.join("worlds.json")
+    }
+    pub fn credentials(&self) -> PathBuf {
+        self.root.join("credentials.json")
+    }
+    pub fn settings(&self) -> PathBuf {
+        self.root.join("settings.json")
+    }
+    pub fn history_directory(&self) -> PathBuf {
+        self.root.join("history")
+    }
+    pub fn layouts_directory(&self) -> PathBuf {
+        self.root.join("layouts")
+    }
+    pub fn logs_directory(&self) -> PathBuf {
+        self.root.join("logs")
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ConfigStore {
+    pub paths: ConfigPaths,
+}
+
+impl ConfigStore {
+    pub fn new(paths: ConfigPaths) -> Self {
+        Self { paths }
+    }
+    pub fn at_default_location() -> Self {
+        Self::new(ConfigPaths::default_location())
+    }
+
+    pub fn load_worlds(&self) -> io::Result<Vec<WorldProfile>> {
+        load_worlds(&self.paths.worlds())
+    }
+    pub fn save_worlds(&self, worlds: &[WorldProfile]) -> io::Result<()> {
+        save_worlds(&self.paths.worlds(), worlds)
+    }
+    pub fn load_credentials(&self) -> io::Result<CredentialsFile> {
+        load_credentials(&self.paths.credentials())
+    }
+    pub fn save_credentials(&self, credentials: &CredentialsFile) -> io::Result<()> {
+        save_credentials(&self.paths.credentials(), credentials)
+    }
+    pub fn load_settings(&self) -> io::Result<GlobalSettings> {
+        load_settings(&self.paths.settings())
+    }
+    pub fn save_settings(&self, settings: &GlobalSettings) -> io::Result<()> {
+        save_settings(&self.paths.settings(), settings)
+    }
+
+    pub fn ensure_directories(&self) -> io::Result<()> {
+        fs::create_dir_all(&self.paths.root)?;
+        for directory in [
+            self.paths.history_directory(),
+            self.paths.layouts_directory(),
+            self.paths.logs_directory(),
+        ] {
+            fs::create_dir_all(directory)?;
+        }
+        Ok(())
+    }
+}
+
+/// Return the platform's conventional per-user application data directory.
+pub fn default_config_directory() -> PathBuf {
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(home) = std::env::var_os("HOME") {
+            return PathBuf::from(home).join("Library/Application Support/mushr");
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(app_data) = std::env::var_os("APPDATA") {
+            return PathBuf::from(app_data).join("mushr");
+        }
+    }
+    if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME") {
+        return PathBuf::from(xdg).join("mushr");
+    }
+    if let Some(home) = std::env::var_os("HOME") {
+        return PathBuf::from(home).join(".config/mushr");
+    }
+    PathBuf::from(".mushr")
+}
+
+pub fn load_worlds(path: &Path) -> io::Result<Vec<WorldProfile>> {
+    if !path.exists() {
+        return Ok(Vec::new());
+    }
+    let envelope: ConfigFile<Vec<WorldProfile>> = read_json(path)?;
+    check_version(envelope.version, path)?;
+    Ok(envelope.data)
+}
+
+pub fn save_worlds(path: &Path, worlds: &[WorldProfile]) -> io::Result<()> {
+    let envelope = ConfigFile {
+        version: CONFIG_VERSION,
+        data: worlds.to_vec(),
+    };
+    write_json_atomic(path, &envelope, false)
+}
+
+pub fn load_credentials(path: &Path) -> io::Result<CredentialsFile> {
+    if !path.exists() {
+        return Ok(CredentialsFile::default());
+    }
+    let envelope: ConfigFile<CredentialsFile> = read_json(path)?;
+    check_version(envelope.version, path)?;
+    Ok(envelope.data)
+}
+
+pub fn save_credentials(path: &Path, credentials: &CredentialsFile) -> io::Result<()> {
+    write_json_atomic(
+        path,
+        &ConfigFile {
+            version: CONFIG_VERSION,
+            data: credentials,
+        },
+        true,
+    )
+}
+
+pub fn load_settings(path: &Path) -> io::Result<GlobalSettings> {
+    if !path.exists() {
+        return Ok(GlobalSettings::default());
+    }
+    let envelope: ConfigFile<GlobalSettings> = read_json(path)?;
+    check_version(envelope.version, path)?;
+    Ok(envelope.data)
+}
+
+pub fn save_settings(path: &Path, settings: &GlobalSettings) -> io::Result<()> {
+    let envelope = ConfigFile {
+        version: CONFIG_VERSION,
+        data: settings.clone(),
+    };
+    write_json_atomic(path, &envelope, false)
+}
+
+#[cfg(windows)]
+fn private_file(path: &Path) -> io::Result<File> {
+    use std::os::windows::{ffi::OsStrExt, io::FromRawHandle};
+    use std::ptr::null_mut;
+    use windows_sys::Win32::{
+        Foundation::{GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE, LocalFree},
+        Security::{
+            Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW,
+            SECURITY_ATTRIBUTES,
+        },
+        Storage::FileSystem::{CREATE_NEW, CreateFileW, GetVolumeInformationByHandleW},
+    };
+    let path: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
+    // Protected DACL granting full file access to the owner rights SID only.
+    let acl: Vec<_> = "D:P(A;;FA;;;OW)".encode_utf16().chain([0]).collect();
+    let mut descriptor = null_mut();
+    // SAFETY: both UTF-16 strings are terminated and all pointers live through
+    // CreateFileW. The returned file owns its handle, the descriptor is copied.
+    unsafe {
+        if ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            acl.as_ptr(),
+            1,
+            &mut descriptor,
+            null_mut(),
+        ) == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        let attrs = SECURITY_ATTRIBUTES {
+            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: descriptor,
+            bInheritHandle: 0,
+        };
+        let h = CreateFileW(
+            path.as_ptr(),
+            GENERIC_READ | GENERIC_WRITE,
+            0,
+            &attrs,
+            CREATE_NEW,
+            0,
+            null_mut(),
+        );
+        let error = io::Error::last_os_error();
+        LocalFree(descriptor);
+        if h == INVALID_HANDLE_VALUE {
+            return Err(error);
+        }
+        let file = File::from_raw_handle(h);
+        let mut flags = 0;
+        if GetVolumeInformationByHandleW(
+            h,
+            null_mut(),
+            0,
+            null_mut(),
+            null_mut(),
+            &mut flags,
+            null_mut(),
+            0,
+        ) == 0
+            || flags & 8 == 0
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "Cannot verify persistent access controls for private file",
+            ));
+        }
+        Ok(file)
+    }
+}
+
+fn check_version(version: u32, path: &Path) -> io::Result<()> {
+    if version == CONFIG_VERSION {
+        return Ok(());
+    }
+    Err(io::Error::new(
+        io::ErrorKind::InvalidData,
+        format!(
+            "unsupported configuration version {version} in {}",
+            path.display()
+        ),
+    ))
+}
+
+fn read_json<T: DeserializeOwned>(path: &Path) -> io::Result<T> {
+    let mut file = File::open(path)?;
+    let mut contents = String::new();
+    file.read_to_string(&mut contents)?;
+    serde_json::from_str(&contents).map_err(|error| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("invalid JSON in {}: {error}", path.display()),
+        )
+    })
+}
+
+pub fn write_json_atomic<T: Serialize>(path: &Path, value: &T, private: bool) -> io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let json = serde_json::to_vec_pretty(value)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let temporary = path.with_extension(format!("tmp-{}-{nonce}", std::process::id()));
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    if private {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let write_result = (|| {
+        #[cfg(windows)]
+        let mut file = if private {
+            private_file(&temporary)?
+        } else {
+            options.open(&temporary)?
+        };
+        #[cfg(unix)]
+        let mut file = options.open(&temporary)?;
+        file.write_all(&json)?;
+        file.write_all(b"\n")?;
+        file.sync_all()?;
+        drop(file);
+        #[cfg(unix)]
+        if private {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&temporary, fs::Permissions::from_mode(0o600))?;
+        }
+        fs::rename(&temporary, path)
+    })();
+    if write_result.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    write_result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_directory(label: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(format!(
+            "mushr-config-test-{}-{}",
+            std::process::id(),
+            label
+        ));
+        let _ = fs::remove_dir_all(&path);
+        path
+    }
+
+    #[test]
+    fn worlds_round_trip_with_defaults() {
+        let root = test_directory("roundtrip");
+        let store = ConfigStore::new(ConfigPaths::new(&root));
+        let mut world = WorldProfile::new("ares", "AresMUSH", "example.invalid", 4201);
+        world.security = Security::Tls;
+        world.characters.push(CharacterProfile {
+            id: "nimvale".into(),
+            name: "Nimvale".into(),
+            username: "Nimvale".into(),
+            credential_key: Some("ares/nimvale".into()),
+            auto_login: true,
+            logging: None,
+            history: None,
+        });
+        store.save_worlds(&[world.clone()]).unwrap();
+        assert_eq!(store.load_worlds().unwrap(), vec![world]);
+        let text = fs::read_to_string(store.paths.worlds()).unwrap();
+        assert!(text.contains("\"version\": 1"));
+        assert!(!text.contains("secret"));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn credentials_are_separate_and_round_trip() {
+        let root = test_directory("credentials");
+        let store = ConfigStore::new(ConfigPaths::new(&root));
+        let mut credentials = CredentialsFile::default();
+        credentials.credentials.insert(
+            "world/character".into(),
+            Credential {
+                password: "secret".into(),
+            },
+        );
+        store.save_credentials(&credentials).unwrap();
+        assert_eq!(store.load_credentials().unwrap(), credentials);
+        assert!(!store.paths.worlds().exists());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(store.paths.credentials())
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o600
+            );
+        }
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn unsupported_versions_are_rejected() {
+        let root = test_directory("version");
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("worlds.json"), r#"{"version":99,"data":[]}"#).unwrap();
+        let error = load_worlds(&root.join("worlds.json")).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        let _ = fs::remove_dir_all(root);
+    }
+}

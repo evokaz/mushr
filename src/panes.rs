@@ -1,0 +1,887 @@
+//! Pane state and local commands shared by the terminal application.
+
+use crate::{
+    ansi::Cell,
+    automation::{
+        AliasRule, AliasTable, AutomationRegistry, TriggerAction, TriggerPattern, TriggerRule,
+        parse_command,
+    },
+    buffer::Scrollback,
+    config::ConfigStore,
+    input::InputBuffer,
+    layout::{Layout, LayoutNode, Rect, SplitDirection},
+    routing::{OutputRouter, StyledLine},
+};
+use serde::{Deserialize, Serialize};
+use std::{cell::Cell as MutCell, collections::BTreeMap, collections::BTreeSet, fs, path::PathBuf};
+#[path = "pane_view.rs"]
+mod view;
+
+pub const MENU: &[(&str, &str)] = &[
+    ("Rule scope", "scope <global|world|character>"),
+    ("List aliases", "alias list"),
+    ("List triggers", "trigger list"),
+    ("Enable trigger", "trigger enable <name>"),
+    ("Disable trigger", "trigger disable <name>"),
+    ("Trigger priority", "trigger priority <name> <integer>"),
+    (
+        "Trigger case",
+        "trigger case <name> <sensitive|insensitive>",
+    ),
+    ("Trigger suppression", "trigger suppress <name> <on|off>"),
+    ("Swap panes", "pane swap <name>"),
+    ("Reset layout", "pane reset"),
+    ("Timestamps", "timestamps <on|off>"),
+    ("Scrollback", "pane limit <lines>"),
+    ("Add alias", "alias add <name> <template>"),
+    ("Remove alias", "alias remove <name>"),
+    ("Preview alias", "alias preview <command>"),
+    (
+        "Add trigger",
+        "trigger add <name> literal|regex <pattern> [actions]",
+    ),
+    ("Remove trigger", "trigger remove <name>"),
+    ("Preview trigger", "trigger preview <text>"),
+    ("Split pane", "pane split <h|v> [name]"),
+    ("Remove pane", "pane remove <name>"),
+    ("Hide pane", "pane hide <name>"),
+    ("Reopen pane", "pane reopen <name>"),
+    ("Rename pane", "pane title <name> <title>"),
+    ("Focus pane", "pane move <name>"),
+    ("Resize pane", "pane resize <ratio>"),
+    ("Toggle history split", "pane history"),
+    ("Next pane", "pane next"),
+    ("Scroll up", "scroll up"),
+    ("Scroll down", "scroll down"),
+    ("Live output", "scroll live"),
+    ("Save pane settings", "save"),
+    ("Reload settings", "reload"),
+];
+
+const DEFAULT_SCROLLBACK: usize = 2_000;
+
+pub struct Panes {
+    store: ConfigStore,
+    world: Option<String>,
+    character: Option<String>,
+    registry: AutomationRegistry,
+    aliases: AliasTable,
+    router: OutputRouter,
+    layout: Layout,
+    active: String,
+    input: InputBuffer,
+
+    unread: BTreeMap<String, usize>,
+    titles: BTreeMap<String, String>,
+    hidden: BTreeMap<String, bool>,
+    timestamps: bool,
+    history_views: BTreeSet<String>,
+    drag: Option<view::Drag>,
+    scope: String,
+    scrollback_limit: usize,
+    last_width: MutCell<usize>,
+    last_height: MutCell<usize>,
+}
+
+impl Panes {
+    pub fn new(
+        store: &ConfigStore,
+        world: Option<&str>,
+        character: Option<&str>,
+    ) -> Result<Self, String> {
+        let registry = load_registry(store)?;
+        let effective = registry.effective(world, character);
+        let triggers = effective
+            .trigger_set()
+            .map_err(|error| format!("invalid trigger configuration: {error}"))?;
+        let layout = load_layout(store, world, character)?;
+        let active = layout.pane_ids().next().unwrap_or("main").to_owned();
+        let history_limit = world
+            .and_then(|id| store.load_worlds().ok()?.into_iter().find(|p| p.id == id))
+            .map(|p| p.history.limit)
+            .unwrap_or(1_000);
+        let metadata = load_metadata(store, world, character)?;
+        let scrollback_limit = metadata
+            .scrollback_limit
+            .unwrap_or(DEFAULT_SCROLLBACK)
+            .max(1);
+        let mut router = OutputRouter::new(scrollback_limit);
+        *router.trigger_set_mut() = triggers;
+        Ok(Self {
+            store: store.clone(),
+            world: world.map(str::to_owned),
+            character: character.map(str::to_owned),
+            aliases: effective.alias_table(),
+            registry,
+            router,
+            layout,
+            active,
+            input: InputBuffer::with_history_capacity(history_limit),
+
+            unread: BTreeMap::new(),
+            titles: metadata.titles,
+            hidden: metadata.hidden,
+            timestamps: metadata.timestamps,
+            history_views: metadata.history_views,
+            drag: None,
+            scope: if character.is_some() {
+                "character"
+            } else if world.is_some() {
+                "world"
+            } else {
+                "global"
+            }
+            .into(),
+            scrollback_limit,
+            last_width: MutCell::new(0),
+            last_height: MutCell::new(0),
+        })
+    }
+
+    pub fn active(&self) -> &str {
+        &self.active
+    }
+    pub fn layout(&self) -> &Layout {
+        &self.layout
+    }
+    pub fn layout_mut(&mut self) -> &mut Layout {
+        &mut self.layout
+    }
+    pub fn router(&self) -> &OutputRouter {
+        &self.router
+    }
+    pub fn router_mut(&mut self) -> &mut OutputRouter {
+        &mut self.router
+    }
+    pub fn input(&self) -> &InputBuffer {
+        &self.input
+    }
+    pub fn input_mut(&mut self) -> &mut InputBuffer {
+        &mut self.input
+    }
+    pub fn title(&self, pane: &str) -> Option<&str> {
+        self.titles.get(pane).map(String::as_str)
+    }
+    pub fn unread(&self, pane: &str) -> usize {
+        self.unread.get(pane).copied().unwrap_or(0)
+    }
+    pub fn clear_unread(&mut self, pane: &str) {
+        self.unread.remove(pane);
+    }
+    pub fn set_timestamps(&mut self, enabled: bool) {
+        self.timestamps = enabled;
+    }
+    pub fn hidden(&self, pane: &str) -> bool {
+        self.hidden.get(pane).copied().unwrap_or(false)
+    }
+    pub fn scrollback_limit(&self) -> usize {
+        self.scrollback_limit
+    }
+    pub fn line(&mut self, cells: Vec<Cell>) -> (bool, bool) {
+        let raw = cells_to_raw(&cells);
+        let result = self.router.route_ansi(&raw);
+        for spawn in &result.spawns {
+            self.ensure_pane(spawn);
+        }
+        for pane in result
+            .spawns
+            .iter()
+            .map(String::as_str)
+            .chain(result.main_visible.then_some("main"))
+        {
+            if pane != self.active || self.scrollback(pane).is_some_and(|s| s.offset() > 0) {
+                *self.unread.entry(pane.into()).or_default() += 1;
+            }
+        }
+        (result.bells > 0, result.activity)
+    }
+    pub fn gmcp(&mut self, package: &str, payload: &str) -> (bool, bool) {
+        let text = format!("{package} {payload}");
+        let matches = self.router.trigger_set().evaluate(&text);
+        let bell = matches.iter().any(|matched| {
+            matched
+                .actions
+                .iter()
+                .any(|action| matches!(action, TriggerAction::Bell))
+        });
+        let activity = matches.iter().any(|matched| {
+            matched
+                .actions
+                .iter()
+                .any(|action| matches!(action, TriggerAction::Activity))
+        });
+        let routed = matches.iter().any(|matched| {
+            matched
+                .actions
+                .iter()
+                .any(|action| matches!(action, TriggerAction::MoveTo(_) | TriggerAction::CopyTo(_)))
+        });
+        if routed {
+            let result = self.router.route_ansi(&text);
+            for spawn in &result.spawns {
+                self.ensure_pane(spawn);
+            }
+        }
+        (bell, activity)
+    }
+    pub fn expand(&self, input: &str) -> Result<String, String> {
+        if !self
+            .aliases
+            .iter()
+            .any(|a| a.enabled && Some(a.name.as_str()) == input.split_whitespace().next())
+        {
+            return Ok(input.into());
+        }
+        self.aliases
+            .expand(input)
+            .map_err(|e| e.to_string())
+            .map(|value| value.unwrap_or_else(|| input.to_owned()))
+    }
+
+    pub fn next(&mut self) {
+        let ids: Vec<_> = self.layout.pane_ids().map(str::to_owned).collect();
+        let visible: Vec<_> = ids.into_iter().filter(|id| !self.hidden(id)).collect();
+        if visible.is_empty() {
+            return;
+        }
+        if let Some(index) = visible.iter().position(|id| id == &self.active) {
+            self.active = visible[(index + 1) % visible.len()].clone();
+        } else if let Some(first) = visible.first() {
+            self.active = first.clone();
+        }
+        self.clear_unread(&self.active.clone());
+    }
+
+    pub fn command(&mut self, command: &str) -> Result<String, String> {
+        let command = command.trim().strip_prefix(':').unwrap_or(command.trim());
+        let parts = parse_command(command).map_err(|e| e.to_string())?;
+        let Some(section) = parts.first().map(String::as_str) else {
+            return Ok(String::new());
+        };
+        match section {
+            "alias" => self.alias_command(&parts),
+            "trigger" => self.trigger_command(&parts),
+            "pane" => {
+                let result = self.pane_command(&parts)?;
+                self.persist()?;
+                Ok(result)
+            }
+            "scroll" => self.scroll_command(&parts),
+            "scope" => self.scope_command(&parts),
+            "timestamps" => self.timestamp_command(&parts),
+            "reset" => {
+                self.reset_state();
+                self.persist()?;
+                Ok("reset".to_owned())
+            }
+            "save" => self.persist().map(|()| "saved".to_owned()),
+            "reload" => {
+                self.reload()?;
+                Ok("reloaded".to_owned())
+            }
+            "help" => Ok("alias, trigger, pane, scroll, save, reload".to_owned()),
+            _ => Err(format!("unknown local command: {section}")),
+        }
+    }
+
+    fn alias_command(&mut self, parts: &[String]) -> Result<String, String> {
+        match parts.get(1).map(String::as_str) {
+            Some("add") if parts.len() >= 4 => {
+                let name = parts[2].clone();
+                self.modify_scope(|rules| rules.add_alias(AliasRule::new(&name, parts[3..].join(" "))))?;
+                Ok(format!("alias {} saved", name))
+            }
+            Some("remove") | Some("del") if parts.len() == 3 => {
+                let name = parts[2].clone(); self.modify_scope(|rules| { rules.remove_alias(&name); })?; Ok(format!("alias {} removed", name))
+            }
+            Some("list") => Ok(self.aliases.iter().map(|r| format!("{} = {}", r.name, r.template)).collect::<Vec<_>>().join("\n")),
+            Some("preview") if parts.len() >= 3 => self.expand(&parts[2..].join(" ")),
+            _ => Err("alias syntax: alias add <name> <template> | alias remove <name> | alias list | alias preview <command>".into()),
+        }
+    }
+
+    fn trigger_command(&mut self, parts: &[String]) -> Result<String, String> {
+        if parts.len() >= 3
+            && matches!(
+                parts[1].as_str(),
+                "remove" | "enable" | "disable" | "priority" | "suppress" | "case"
+            )
+            && !self
+                .scope_rules_mut()
+                .triggers
+                .iter()
+                .any(|r| r.name == parts[2])
+        {
+            return Err(format!("No such trigger at {} scope", self.scope));
+        }
+        match parts.get(1).map(String::as_str) {
+            Some("add") if parts.len() >= 5 => {
+                if !matches!(parts[3].as_str(),"regex"|"literal"){return Err("Use literal or regex".into())}
+                let pattern = if parts[3].eq_ignore_ascii_case("regex") { TriggerPattern::Regex(parts[4].clone()) } else { TriggerPattern::Literal(parts[4].clone()) };
+                let (enabled, case_sensitive, priority, suppress) = parse_trigger_settings(&parts[5..])?;
+                let actions = parse_actions(&parts[5..]);
+                if actions.is_empty() || parts[5..].iter().filter(|s|!matches!(s.split_once('=').map(|p|p.0),Some("case"|"priority"|"enabled"|"suppress"))).count()!=actions.len(){return Err("Use bell hide activity highlight:color move:pane or copy:pane".into())}
+                for action in &actions{match action{
+                TriggerAction::MoveTo(name)|TriggerAction::CopyTo(name) if name.trim().is_empty()||name=="main"=>return Err("Choose a spawn name".into()),
+                TriggerAction::Highlight{foreground,background} if foreground.iter().chain(background).any(|s|s.split('+').any(|v|color_code(v).is_none()))=>return Err("Invalid highlight color or attribute".into()),
+                _=>{}
+                }}
+                let name = parts[2].clone();
+                self.modify_scope(|rules| rules.add_trigger(TriggerRule { name: name.clone(), enabled, pattern, case_sensitive, priority, actions, suppress }))?;
+                Ok(format!("trigger {} saved", name))
+            }
+            Some("remove") | Some("del") if parts.len() == 3 => {
+                let name = parts[2].clone(); self.modify_scope(|rules| { rules.remove_trigger(&name); })?; Ok(format!("trigger {} removed", name))
+            }
+            Some("enable") | Some("disable") if parts.len() == 3 => { let enabled = parts[1] == "enable"; let name = parts[2].clone(); self.modify_scope(|rules| set_trigger(rules, &name, |rule| rule.enabled = enabled))?; Ok(format!("trigger {} {}", name, if enabled { "enabled" } else { "disabled" })) }
+            Some("priority") if parts.len() == 4 => { let priority: i32 = parts[3].parse().map_err(|_| "trigger priority expects an integer".to_owned())?; let name = parts[2].clone(); self.modify_scope(|rules| set_trigger(rules, &name, |rule| rule.priority = priority))?; Ok(format!("trigger {} priority {}", name, priority)) }
+            Some("case") if parts.len() == 4 => { let sensitive = match parts[3].as_str() { "sensitive" | "on" => true, "insensitive" | "off" => false, _ => return Err("trigger case expects sensitive or insensitive".into()) }; let name = parts[2].clone(); self.modify_scope(|rules| set_trigger(rules, &name, |rule| rule.case_sensitive = sensitive))?; Ok(format!("trigger {} case updated", name)) }
+            Some("suppress") if parts.len() == 4 => { let suppress = parse_bool(&parts[3])?; let name = parts[2].clone(); self.modify_scope(|rules| set_trigger(rules, &name, |rule| rule.suppress = suppress))?; Ok(format!("trigger {} suppression updated", name)) }
+            Some("preview") if parts.len() >= 3 => { let matches = self.router.trigger_set().evaluate(&parts[2..].join(" ")); if matches.is_empty() { Ok("no matches".into()) } else { Ok(matches.iter().map(|matched| format!("{}: {}", matched.name, matched.actions.iter().map(action_name).collect::<Vec<_>>().join(", "))).collect::<Vec<_>>().join("\n")) } }
+            Some("list") => Ok(self.registry.effective(self.world.as_deref(), self.character.as_deref()).triggers.iter().map(|rule| format!("{} [{}]", rule.name, if rule.enabled { "enabled" } else { "disabled" })).collect::<Vec<_>>().join("\n")),
+            _ => Err("trigger syntax: trigger add <name> literal|regex <pattern> [bell|hide|activity|move:name|copy:name|highlight:fg] | trigger enable|disable <name> | trigger priority <name> <n> | trigger case <name> sensitive|insensitive | trigger suppress <name> on|off | trigger preview <text>".into()),
+        }
+    }
+
+    fn pane_command(&mut self, parts: &[String]) -> Result<String, String> {
+        match parts.get(1).map(String::as_str) {
+            Some("reset")=>{
+self.reset_state();Ok("Layout reset".into())},
+            Some("limit") if parts.len()==3=>{
+self.scrollback_limit=parts[2].parse::<usize>().ok().filter(|n|*n>0).ok_or("Enter positive line limit")?;self.router.set_capacity(self.scrollback_limit);Ok("Scrollback limit updated".into())},
+            Some("swap") if parts.len()==3&&self.layout.contains(&parts[2])=>{
+if let Some(root)=self.layout.root_mut(){swap(root,&self.active,&parts[2])}
+Ok("Swapped".into())},
+            Some("split") if parts.len() >= 3 => {
+
+                let direction = match parts[2].as_str() { "h" | "horizontal" => SplitDirection::Horizontal, "v" | "vertical" => SplitDirection::Vertical, _ => return Err("pane split expects h or v".into()) };
+                let name = parts.get(3).cloned().unwrap_or_else(|| format!("spawn{}", self.layout.pane_ids().count()));
+                self.layout.split(&self.active, direction, name.clone(), 0.5).map_err(|e| e.to_string())?;
+ Ok(name)
+            }
+            Some("remove") if parts.len() == 3 => {
+ if parts[2]=="main"||self.registry.effective(self.world.as_deref(),self.character.as_deref()).triggers.iter().flat_map(|t|&t.actions).any(|a|matches!(a,TriggerAction::CopyTo(s)|TriggerAction::MoveTo(s) if s==&parts[2])){return Err("Cannot delete main or a pane referenced by a trigger".into())}
+            self.router.remove_spawn(&parts[2]);self.hidden.remove(&parts[2]);self.history_views.remove(&parts[2]);self.titles.remove(&parts[2]);self.layout.remove(&parts[2]).map_err(|e| e.to_string())?;
+self.next();
+ Ok(parts[2].clone()) }
+            Some("hide") if parts.len() == 3 => {
+ if parts[2]=="main"||!self.layout.contains(&parts[2]){return Err("Select a spawn pane".into())}self.hidden.insert(parts[2].clone(), true);
+self.next();
+Ok(format!("{} hidden", parts[2])) }
+            Some("reopen") | Some("show") if parts.len() == 3 => {
+ self.hidden.remove(&parts[2]);
+Ok(format!("{} reopened", parts[2])) }
+            Some("title") if parts.len() >= 4 => {
+ self.titles.insert(parts[2].clone(), parts[3..].join(" "));
+Ok(format!("{} titled", parts[2])) }
+            Some("move") if parts.len() == 3 => {
+ if self.layout.contains(&parts[2]) { self.active = parts[2].clone();
+self.clear_unread(&parts[2]);
+Ok(parts[2].clone()) } else { Err(format!("pane not found: {}", parts[2])) } }
+            Some("resize") if parts.len() == 3 => {
+ let ratio: f32 = parts[2].parse().map_err(|_| "pane resize expects a ratio".to_owned())?;
+self.layout.resize_split(&self.active, ratio).map_err(|e| e.to_string())?;
+ Ok("resized".into()) }
+            Some("history") => {
+ self.split_history();
+ Ok("history split toggled".into()) }
+            Some("next") => {
+ self.next();
+Ok(self.active.clone()) }
+            Some("list") => Ok(self.layout.pane_ids().map(str::to_owned).collect::<Vec<_>>().join(" ")),
+            _ => Err("pane syntax: pane split <h|v> [name] | pane remove <name> | pane hide <name> | pane reopen <name> | pane title <name> <title> | pane move <name> | pane resize <ratio> | pane history | pane next | pane list".into()),
+        }
+    }
+
+    fn scroll_command(&mut self, parts: &[String]) -> Result<String, String> {
+        match parts.get(1).map(String::as_str) {
+            Some("up") => self.scroll(3),
+            Some("down") => self.scroll(-3),
+            Some("live") => self.scroll(0),
+            _ => return Err("scroll syntax: scroll up|down|live".into()),
+        }
+        Ok("scrolled".into())
+    }
+
+    fn scope_rules_mut(&mut self) -> &mut crate::automation::AutomationRules {
+        if self.scope == "global" {
+            return self.registry.global_mut();
+        }
+        if self.scope == "world" {
+            return self.registry.world_mut(self.world.clone().unwrap());
+        }
+        match (&self.world, &self.character) {
+            (Some(world), Some(character)) => self
+                .registry
+                .character_mut(world.clone(), character.clone()),
+            (Some(world), None) => self.registry.world_mut(world.clone()),
+            _ => self.registry.global_mut(),
+        }
+    }
+
+    fn modify_scope(
+        &mut self,
+        edit: impl FnOnce(&mut crate::automation::AutomationRules),
+    ) -> Result<(), String> {
+        let prev = self.registry.clone();
+        let scope = self.scope_rules_mut();
+        edit(scope);
+        if let Err(e) = scope
+            .trigger_set()
+            .map_err(|e| e.to_string())
+            .and_then(|_| self.refresh_automation())
+            .and_then(|_| self.persist())
+        {
+            self.registry = prev;
+            self.refresh_automation()?;
+            return Err(e);
+        }
+        Ok(())
+    }
+    fn scope_command(&mut self, p: &[String]) -> Result<String, String> {
+        let scope = p.get(1).map(String::as_str).unwrap_or("");
+        if !(scope == "global"
+            || scope == "world" && self.world.is_some()
+            || scope == "character" && self.character.is_some())
+        {
+            return Err("Scope unavailable for this connection".into());
+        }
+        self.scope = scope.to_owned();
+        Ok(format!("Editing {scope} rules"))
+    }
+    fn timestamp_command(&mut self, p: &[String]) -> Result<String, String> {
+        self.timestamps = parse_bool(p.get(1).ok_or("Expected on or off")?)?;
+        self.persist()?;
+        Ok(format!("Timestamps {}", self.timestamps))
+    }
+    fn reset_state(&mut self) {
+        self.active = "main".into();
+        self.layout = Layout::single("main");
+        self.hidden.clear();
+        self.titles.clear();
+        self.history_views.clear()
+    }
+    fn refresh_automation(&mut self) -> Result<(), String> {
+        let effective = self
+            .registry
+            .effective(self.world.as_deref(), self.character.as_deref());
+        self.aliases = effective.alias_table();
+        *self.router.trigger_set_mut() = effective.trigger_set().map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    fn reload(&mut self) -> Result<(), String> {
+        self.registry = load_registry(&self.store)?;
+        self.refresh_automation()
+    }
+
+    fn persist(&self) -> Result<(), String> {
+        fs::create_dir_all(&self.store.paths.root).map_err(|e| e.to_string())?;
+        fs::create_dir_all(self.store.paths.layouts_directory()).map_err(|e| e.to_string())?;
+        crate::config::write_json_atomic(
+            self.store.paths.root.join("automation.json").as_path(),
+            &self.registry,
+            false,
+        )
+        .map_err(|e| e.to_string())?;
+        crate::config::write_json_atomic(
+            layout_path(
+                &self.store,
+                self.world.as_deref(),
+                self.character.as_deref(),
+            )
+            .as_path(),
+            &self.layout,
+            false,
+        )
+        .map_err(|e| e.to_string())?;
+        let metadata = PaneMetadata {
+            titles: self.titles.clone(),
+            hidden: self.hidden.clone(),
+            history_views: self.history_views.clone(),
+            timestamps: self.timestamps,
+            scrollback_limit: Some(self.scrollback_limit),
+        };
+        crate::config::write_json_atomic(
+            metadata_path(
+                &self.store,
+                self.world.as_deref(),
+                self.character.as_deref(),
+            )
+            .as_path(),
+            &metadata,
+            false,
+        )
+        .map_err(|e| e.to_string())
+    }
+
+    fn ensure_pane(&mut self, pane: &str) {
+        if !self.layout.contains(pane) {
+            let _ = self
+                .layout
+                .split(&self.active, SplitDirection::Vertical, pane.to_owned(), 0.7);
+        }
+    }
+    fn scrollback(&self, pane: &str) -> Option<&Scrollback<StyledLine>> {
+        if pane == "main" {
+            Some(self.router.main())
+        } else {
+            self.router.spawn(pane)
+        }
+    }
+    fn scrollback_mut(&mut self, pane: &str) -> Option<&mut Scrollback<StyledLine>> {
+        if pane == "main" {
+            Some(self.router.main_mut())
+        } else {
+            self.router.spawn_mut(pane)
+        }
+    }
+}
+
+fn load_registry(store: &ConfigStore) -> Result<AutomationRegistry, String> {
+    let path = store.paths.root.join("automation.json");
+    if !path.exists() {
+        return Ok(AutomationRegistry::default());
+    }
+    AutomationRegistry::from_json(&fs::read_to_string(path).map_err(|e| e.to_string())?)
+        .map_err(|e| e.to_string())
+}
+
+fn load_layout(
+    store: &ConfigStore,
+    world: Option<&str>,
+    character: Option<&str>,
+) -> Result<Layout, String> {
+    let path = layout_path(store, world, character);
+    if !path.exists() {
+        return Ok(Layout::single("main"));
+    }
+    Layout::from_json(&fs::read_to_string(path).map_err(|e| e.to_string())?)
+        .map_err(|e| e.to_string())
+}
+
+fn layout_path(store: &ConfigStore, world: Option<&str>, character: Option<&str>) -> PathBuf {
+    let scope = format!(
+        "{}{}",
+        world.unwrap_or("global"),
+        character
+            .map(|value| format!("-{value}"))
+            .unwrap_or_default()
+    );
+    store
+        .paths
+        .layouts_directory()
+        .join(format!("{}.json", safe_filename(&scope)))
+}
+fn metadata_path(store: &ConfigStore, world: Option<&str>, character: Option<&str>) -> PathBuf {
+    let scope = format!(
+        "{}{}",
+        world.unwrap_or("global"),
+        character
+            .map(|value| format!("-{value}"))
+            .unwrap_or_default()
+    );
+    store
+        .paths
+        .layouts_directory()
+        .join(format!("{}.meta.json", safe_filename(&scope)))
+}
+fn safe_filename(value: &str) -> String {
+    value
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct PaneMetadata {
+    #[serde(default)]
+    titles: BTreeMap<String, String>,
+    #[serde(default)]
+    hidden: BTreeMap<String, bool>,
+    #[serde(default)]
+    history_views: BTreeSet<String>,
+    #[serde(default)]
+    timestamps: bool,
+    #[serde(default)]
+    scrollback_limit: Option<usize>,
+}
+
+fn load_metadata(
+    store: &ConfigStore,
+    world: Option<&str>,
+    character: Option<&str>,
+) -> Result<PaneMetadata, String> {
+    let path = metadata_path(store, world, character);
+    if !path.exists() {
+        return Ok(PaneMetadata::default());
+    }
+    serde_json::from_str(&fs::read_to_string(path).map_err(|e| e.to_string())?)
+        .map_err(|e| e.to_string())
+}
+fn cells_to_raw(cells: &[Cell]) -> String {
+    let mut raw = String::new();
+    let mut style = String::new();
+    for cell in cells {
+        let next = cell.style.to_string();
+        if next != style {
+            if !style.is_empty() {
+                raw.push_str("\x1b[0m");
+            }
+            if !next.is_empty() {
+                raw.push_str(&next);
+            }
+            style = next;
+        }
+        raw.push(cell.ch);
+    }
+    raw
+}
+fn swap(node: &mut LayoutNode, a: &str, b: &str) {
+    match node {
+        LayoutNode::Pane(id) => {
+            if id == a {
+                *id = b.into()
+            } else if id == b {
+                *id = a.into()
+            }
+        }
+        LayoutNode::Split { first, second, .. } => {
+            swap(first, a, b);
+            swap(second, a, b)
+        }
+    }
+}
+fn parse_bool(s: &str) -> Result<bool, String> {
+    match s {
+        "true" | "on" => Ok(true),
+        "false" | "off" => Ok(false),
+        _ => Err("Use on or off".into()),
+    }
+}
+fn parse_trigger_settings(parts: &[String]) -> Result<(bool, bool, i32, bool), String> {
+    let mut opts = (true, true, 0, false);
+    for p in parts {
+        if let Some((key, value)) = p.split_once('=') {
+            match key {
+                "enabled" => opts.0 = parse_bool(value)?,
+                "case" => {
+                    opts.1 = match value {
+                        "sensitive" => true,
+                        "insensitive" => false,
+                        _ => parse_bool(value)?,
+                    }
+                }
+                "priority" => opts.2 = value.parse().map_err(|_| "Expected integer priority")?,
+                "suppress" => opts.3 = parse_bool(value)?,
+                _ => {}
+            }
+        }
+    }
+    Ok(opts)
+}
+fn set_trigger(
+    rules: &mut crate::automation::AutomationRules,
+    name: &str,
+    f: impl FnOnce(&mut TriggerRule),
+) {
+    if let Some(t) = rules.triggers.iter_mut().find(|t| t.name == name) {
+        f(t)
+    }
+}
+fn action_name(a: &TriggerAction) -> String {
+    format!("{a:?}")
+}
+fn parse_actions(parts: &[String]) -> Vec<TriggerAction> {
+    parts
+        .iter()
+        .filter_map(|part| {
+            if part == "bell" {
+                Some(TriggerAction::Bell)
+            } else if part == "hide" {
+                Some(TriggerAction::Hide)
+            } else if part == "activity" {
+                Some(TriggerAction::Activity)
+            } else if let Some(name) = part
+                .strip_prefix("move:")
+                .or_else(|| part.strip_prefix("move="))
+            {
+                Some(TriggerAction::MoveTo(name.to_owned()))
+            } else if let Some(name) = part
+                .strip_prefix("copy:")
+                .or_else(|| part.strip_prefix("copy="))
+            {
+                Some(TriggerAction::CopyTo(name.to_owned()))
+            } else {
+                part.strip_prefix("highlight:")
+                    .or_else(|| part.strip_prefix("highlight="))
+                    .map(|s| {
+                        let (fg, bg) = s
+                            .split_once(',')
+                            .map_or((s, None), |(fg, bg)| (fg, Some(bg.to_owned())));
+                        TriggerAction::Highlight {
+                            foreground: Some(fg.into()),
+                            background: bg,
+                        }
+                    })
+            }
+        })
+        .collect()
+}
+fn highlight_style(range: &crate::routing::HighlightRange) -> String {
+    let mut style = String::new();
+    for color in range
+        .foreground
+        .iter()
+        .flat_map(|s| s.split('+'))
+        .filter_map(color_code)
+    {
+        style.push_str(&format!("\x1b[{color}m"));
+    }
+    if let Some(color) = range.background.as_deref().and_then(background_code) {
+        style.push_str(&format!("\x1b[{color}m"));
+    }
+    style
+}
+fn color_code(color: &str) -> Option<u8> {
+    match color.to_ascii_lowercase().as_str() {
+        "bold" => Some(1),
+        "dim" => Some(2),
+        "italic" => Some(3),
+        "underline" => Some(4),
+        "reverse" => Some(7),
+        "strike" => Some(9),
+        "black" => Some(30),
+        "red" => Some(31),
+        "green" => Some(32),
+        "yellow" => Some(33),
+        "blue" => Some(34),
+        "magenta" => Some(35),
+        "cyan" => Some(36),
+        "white" => Some(37),
+        "brightblack" => Some(90),
+        "brightred" => Some(91),
+        "brightgreen" => Some(92),
+        "brightyellow" => Some(93),
+        "brightblue" => Some(94),
+        "brightmagenta" => Some(95),
+        "brightcyan" => Some(96),
+        "brightwhite" => Some(97),
+        _ => None,
+    }
+}
+fn background_code(color: &str) -> Option<u8> {
+    color_code(color).map(|code| code.saturating_add(10))
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{ConfigPaths, ConfigStore};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn invalid_edits_do_not_poison_persistent_rules() {
+        let (mut p, root) = panes();
+        p.command("trigger add test literal hello move:pages bell case=off")
+            .unwrap();
+        assert!(p.command("trigger add test regex [ hide").is_err());
+        assert!(p.command("trigger preview HELLO").unwrap().contains("Bell"));
+        p.line(cells("Hello"));
+        assert!(p.command("pane remove pages").is_err());
+        p.command("pane swap pages").unwrap();
+        p.command("timestamps on").unwrap();
+        let q = Panes::new(&p.store, None, None).unwrap();
+        assert!(q.timestamps);
+        assert!(q.layout.contains("pages"));
+        assert_eq!(q.expand("I can't").unwrap(), "I can't");
+        fs::remove_dir_all(root).unwrap();
+    }
+    fn panes() -> (Panes, std::path::PathBuf) {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "mushr-panes-{}-{nonce}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let store = ConfigStore::new(ConfigPaths::new(&root));
+        (Panes::new(&store, None, None).unwrap(), root)
+    }
+
+    fn cells(text: &str) -> Vec<Cell> {
+        text.chars()
+            .map(|ch| Cell {
+                ch,
+                style: "".into(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn aliases_triggers_and_scoped_persistence_work() {
+        let (mut panes, root) = panes();
+        assert_eq!(panes.expand("hello").unwrap(), "hello");
+        panes.command(":alias add at attack $*").unwrap();
+        assert_eq!(panes.expand("at goblin").unwrap(), "attack goblin");
+        panes
+            .command(":trigger add page literal page move:pages bell")
+            .unwrap();
+        let (bell, _) = panes.line(cells("A page"));
+        assert!(bell);
+        assert!(panes.layout().contains("pages"));
+        drop(panes);
+        let store = ConfigStore::new(ConfigPaths::new(&root));
+        let panes = Panes::new(&store, None, None).unwrap();
+        assert_eq!(panes.expand("at goblin").unwrap(), "attack goblin");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn render_is_exact_height_and_preserves_ansi_style() {
+        let (mut panes, root) = panes();
+        panes.line(vec![
+            Cell {
+                ch: 'R',
+                style: "\x1b[31m".into(),
+            },
+            Cell {
+                ch: 'e',
+                style: "\x1b[31m".into(),
+            },
+        ]);
+        let rows = panes.render(8, 3, &cells("🙂"));
+        assert_eq!(rows.len(), 3);
+        assert!(
+            rows.iter()
+                .all(|row| row.chars().filter(|ch| *ch != '\x1b').count() >= 1)
+        );
+        assert!(rows.iter().any(|row| row.contains("\x1b[31m")));
+        assert!(rows[2].contains("🙂"));
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn pane_commands_support_split_resize_title_hide_reopen_and_mouse_focus() {
+        let (mut panes, root) = panes();
+        panes.command("pane split v pages").unwrap();
+        panes.command("pane title pages Pages").unwrap();
+        panes.command("pane resize 0.6").unwrap();
+        panes.render(80, 20, &[]);
+        panes.mouse(70, 5, 0, false);
+        assert_eq!(panes.active(), "pages");
+        panes.command("pane hide pages").unwrap();
+        assert!(panes.hidden("pages"));
+        panes.command("pane reopen pages").unwrap();
+        assert!(!panes.hidden("pages"));
+        let _ = fs::remove_dir_all(root);
+    }
+}

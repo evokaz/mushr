@@ -1,0 +1,429 @@
+use mushr::{
+    ansi::{Cell, Parser},
+    config::{ConfigStore, Security, WorldProfile},
+    controls::{self, Controls, Key, Screen},
+    input::InputBuffer,
+    panes::{self, Panes},
+    profiles::{self, Player, Profile},
+    protocol::Telnet,
+    terminal::Terminal,
+    transport::Transport,
+};
+use std::{
+    io::{self, Read, Write},
+    sync::mpsc::{self, Receiver, SyncSender},
+    thread,
+    time::{Duration, Instant},
+};
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
+mod menu;
+mod network;
+use menu::Overlay;
+type Result<T> = std::result::Result<T, String>;
+enum Event {
+    Input(Vec<u8>),
+    End,
+    Connected(usize),
+    Echo(usize, bool),
+    Gmcp(usize, String, Option<String>),
+    Data(usize, Vec<u8>),
+    Closed(usize, String),
+}
+enum Command {
+    Send(Vec<u8>),
+    Resize(u16, u16),
+    Close,
+}
+struct Session {
+    id: usize,
+    profile: Profile,
+    player: Player,
+    panes: Panes,
+    editor: InputBuffer,
+    parser: Parser,
+    prompt_seen: String,
+    tx: SyncSender<Command>,
+    connected: bool,
+    echo: bool,
+    hidden: bool,
+    secret: String,
+    unread: bool,
+    info: String,
+    room: String,
+    vitals: String,
+}
+fn clean(s: &str) -> String {
+    s.chars().filter(|c| !c.is_control()).collect()
+}
+fn plain(line: &[Cell]) -> String {
+    line.iter().map(|c| c.ch).collect()
+}
+fn styled(line: &[Cell]) -> String {
+    let mut result = String::new();
+    let mut style = "";
+    for cell in line {
+        if style != cell.style.as_ref() {
+            style = &cell.style;
+            result.push_str("\x1b[0m");
+            result.push_str(style)
+        }
+        result.push(cell.ch)
+    }
+    if !style.is_empty() {
+        result.push_str("\x1b[0m")
+    }
+    result
+}
+impl Session {
+    fn send(&self, text: &str) -> Result<()> {
+        if !self.connected {
+            return Err("Disconnected".into());
+        }
+        if text.contains(['\n', '\r']) {
+            return Err("Expected one command".into());
+        }
+        self.tx
+            .try_send(Command::Send(Telnet::encode_command(text)))
+            .map_err(|_| "Connection busy or closed".into())
+    }
+    fn sensitive(&self) -> bool {
+        self.echo || self.hidden || self.player.sensitive()
+    }
+    fn submit(&mut self) -> Result<()> {
+        let raw = self.editor.text().to_owned();
+        let sensitive = self.sensitive() || self.player.redact(&raw) != raw;
+        let out = if sensitive {
+            raw.clone()
+        } else {
+            self.panes.expand(&raw)?
+        };
+        self.send(&out)?;
+        if sensitive || self.player.redact(&out) != out {
+            if !raw.is_empty() {
+                self.secret = raw.clone();
+            }
+            self.editor.clear()
+        } else {
+            self.player.sent(&raw, &out);
+            self.editor.submit();
+        }
+        self.hidden = false;
+        Ok(())
+    }
+    fn login(&mut self, commands: Vec<String>) {
+        for c in commands {
+            if let Err(e) = self.send(c.strip_suffix("\r\n").unwrap_or(&c)) {
+                self.info = e;
+                break;
+            }
+        }
+    }
+    fn notify(&mut self, (bell, activity): (bool, bool)) {
+        if bell {
+            print!("\x07");
+            let _ = io::stdout().flush();
+        }
+        self.unread |= activity;
+    }
+    fn redact(&self, text: &str) -> String {
+        let text = self.player.redact(text);
+        if self.secret.is_empty() {
+            text
+        } else {
+            text.replace(&self.secret, "[hidden]")
+        }
+    }
+    fn data(&mut self, data: &[u8]) {
+        for mut line in self.parser.feed(data) {
+            let text = plain(&line);
+            let actions = self
+                .player
+                .receive(text.strip_prefix(&self.prompt_seen).unwrap_or(&text));
+            self.prompt_seen.clear();
+            self.login(actions);
+            let safe = self.redact(&text);
+            if safe != text {
+                line = safe
+                    .chars()
+                    .map(|ch| Cell {
+                        ch,
+                        ..Default::default()
+                    })
+                    .collect()
+            }
+            self.player.output_line(&styled(&line));
+            let flags = self.panes.line(line);
+            self.notify(flags);
+        }
+        let partial = plain(self.parser.partial());
+        if !partial.is_empty() {
+            let actions = self
+                .player
+                .receive(partial.strip_prefix(&self.prompt_seen).unwrap_or(&partial));
+            self.prompt_seen = partial;
+            self.login(actions);
+        }
+    }
+    fn gmcp(&mut self, name: &str, data: &str) {
+        let flags = self.panes.gmcp(name, data);
+        self.notify(flags);
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(data) {
+            if name.eq_ignore_ascii_case("Room.Info") {
+                self.room = v["name"].as_str().unwrap_or_default().into()
+            }
+            if name.eq_ignore_ascii_case("Char.Vitals") {
+                self.vitals = ["hp", "maxhp", "mp", "maxmp", "mana", "move", "maxmove"]
+                    .iter()
+                    .filter_map(|k| {
+                        v.get(k).map(|x| {
+                            format!(
+                                "{k} {}",
+                                x.as_str()
+                                    .map(str::to_owned)
+                                    .unwrap_or_else(|| x.to_string())
+                            )
+                        })
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            }
+        }
+    }
+}
+struct App {
+    pending: Option<Profile>,
+    store: ConfigStore,
+    controls: Controls,
+    sessions: Vec<Session>,
+    active: usize,
+    next_id: usize,
+    tx: SyncSender<Event>,
+    overlay: Option<Overlay>,
+    notice: String,
+    quit: bool,
+    size: (u16, u16),
+    theme: u8,
+    show_status: bool,
+}
+impl App {
+    fn current(&mut self) -> Result<&mut Session> {
+        self.sessions
+            .get_mut(self.active)
+            .ok_or("Connect to a world first".into())
+    }
+    fn quick(&mut self, addr: &str) -> Result<()> {
+        let (addr, tls) = addr
+            .strip_prefix("tls://")
+            .map_or((addr, false), |s| (s, true));
+        let (host, port) = addr
+            .rsplit_once(':')
+            .ok_or("Enter host:port or tls://host:port")?;
+        let port = port
+            .parse::<u16>()
+            .ok()
+            .filter(|p| *p > 0)
+            .ok_or("Invalid port")?;
+        let host = host.trim_matches(['[', ']']);
+        if host.is_empty() || host.contains(['/', ' ']) {
+            return Err("Invalid host".into());
+        }
+        let mut world = WorldProfile::new("quick", addr, host, port);
+        if tls {
+            world.security = Security::Tls
+        }
+        self.open(Profile {
+            world,
+            character: None,
+        })
+    }
+    fn open(&mut self, p: Profile) -> Result<()> {
+        let w = &p.world;
+        let player = Player::new(&self.store, &p)?;
+        let panes = Panes::new(
+            &self.store,
+            Some(&w.id),
+            p.character.as_ref().map(|c| c.id.as_str()),
+        )?;
+        let mut editor = InputBuffer::with_history_capacity(player.profile.world.history.limit);
+        for entry in player.history() {
+            editor.history_mut().push(entry)
+        }
+        let features = network::features(&self.store, &w.id)?;
+        let world = w.clone();
+        let (tx, rx) = mpsc::sync_channel(128);
+        let id = self.next_id;
+        self.next_id += 1;
+        let events = self.tx.clone();
+        let _ = tx.try_send(Command::Resize(self.size.0, self.size.1.saturating_sub(3)));
+        thread::spawn(move || network::network(id, world, features, events, rx));
+        self.active = self.sessions.len();
+        self.sessions.push(Session {
+            id,
+            profile: p,
+            player,
+            panes,
+            editor,
+            parser: Parser::default(),
+            prompt_seen: String::new(),
+            tx,
+            connected: false,
+            echo: false,
+            hidden: false,
+            secret: String::new(),
+            unread: false,
+            info: "Connecting…".into(),
+            room: String::new(),
+            vitals: String::new(),
+        });
+        Ok(())
+    }
+    fn event(&mut self, event: Event) {
+        let id = match &event {
+            Event::Input(bytes) => {
+                let keys = self.controls.feed(bytes, false);
+                self.keys(keys);
+                return;
+            }
+            Event::End => {
+                self.quit = true;
+                return;
+            }
+            Event::Connected(i)
+            | Event::Closed(i, _)
+            | Event::Data(i, _)
+            | Event::Echo(i, _)
+            | Event::Gmcp(i, ..) => *i,
+        };
+        let Some((index, s)) = self
+            .sessions
+            .iter_mut()
+            .enumerate()
+            .find(|(_, s)| s.id == id)
+        else {
+            return;
+        };
+        match event {
+            Event::Connected(_) => {
+                s.connected = true;
+                s.info = "Connected".into();
+                let commands = s.player.connected();
+                s.login(commands)
+            }
+            Event::Closed(_, reason) => {
+                s.connected = false;
+                s.info = reason;
+                s.unread = index != self.active;
+            }
+            Event::Data(_, data) => {
+                s.data(&data);
+                s.unread |= index != self.active
+            }
+            Event::Echo(_, echo) => s.echo = echo,
+            Event::Gmcp(_, name, payload) => s.gmcp(&name, payload.as_deref().unwrap_or_default()),
+            _ => {}
+        }
+    }
+    fn keys(&mut self, keys: Vec<Key>) {
+        for key in keys {
+            self.notice.clear();
+            if let Err(e) = self.key(key) {
+                self.notice = e
+            }
+            if self.quit {
+                break;
+            }
+        }
+    }
+}
+fn main() -> io::Result<()> {
+    let store = ConfigStore::at_default_location();
+    let _terminal = Terminal::enter()?;
+    let controls = Controls::new(&store).map_err(io::Error::other)?;
+    let (tx, rx) = mpsc::sync_channel(128);
+    let appearance = std::fs::read(store.paths.root.join("appearance.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<(u8, bool)>(&b).ok())
+        .unwrap_or((36, true));
+    let mut app = App {
+        pending: None,
+        store,
+        controls,
+        sessions: vec![],
+        active: 0,
+        next_id: 0,
+        tx: tx.clone(),
+        overlay: None,
+        notice: String::new(),
+        quit: false,
+        size: Terminal::size(),
+        theme: appearance.0,
+        show_status: appearance.1,
+    };
+    if let Some(addr) = std::env::args().nth(1) {
+        if let Err(e) = app.quick(&addr) {
+            app.notice = e
+        }
+    } else {
+        app.menu("Worlds")
+    }
+    thread::spawn(move || {
+        let mut buf = [0; 4096];
+        let mut input = io::stdin().lock();
+        while let Ok(n) = input.read(&mut buf) {
+            if n == 0 || tx.send(Event::Input(buf[..n].to_vec())).is_err() {
+                break;
+            }
+        }
+        let _ = tx.send(Event::End);
+    });
+    let mut screen = Screen::default();
+    let mut capture = None;
+    let mut dirty = true;
+    let mut last = Instant::now();
+    while !app.quit && !mushr::terminal::termination_requested() {
+        let size = Terminal::size();
+        if size != app.size {
+            app.size = size;
+            dirty = true;
+            for s in &app.sessions {
+                let _ =
+                    s.tx.try_send(Command::Resize(size.0, size.1.saturating_sub(3)));
+            }
+        }
+        for s in &mut app.sessions {
+            if let Some(msg) = s.player.tick() {
+                s.info = msg;
+                dirty = true
+            }
+        }
+        if capture != Some(app.controls.mouse_enabled()) {
+            Terminal::set_mouse_enabled(app.controls.mouse_enabled())?;
+            capture = Some(app.controls.mouse_enabled());
+        }
+        if dirty {
+            let (rows, cursor) = app.frame();
+            screen.draw(rows, cursor)?;
+            dirty = false
+        }
+        if let Ok(event) = rx.recv_timeout(Duration::from_millis(32)) {
+            let start = Instant::now();
+            for e in std::iter::once(event).chain(rx.try_iter().take(63)) {
+                if matches!(e, Event::Input(_)) {
+                    last = Instant::now()
+                }
+                app.event(e);
+                dirty = true;
+                if app.quit || start.elapsed() > Duration::from_millis(12) {
+                    break;
+                }
+            }
+        }
+        if last.elapsed() > Duration::from_millis(65) {
+            let keys = app.controls.feed(&[], true);
+            dirty |= !keys.is_empty();
+            app.keys(keys)
+        }
+    }
+    Ok(())
+}

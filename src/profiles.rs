@@ -1,0 +1,1031 @@
+//! Saved world/character management and per-connection player state.
+//!
+//! This module keeps command parsing and login/logging/history orchestration
+//! independent from the terminal renderer and socket worker.
+
+use crate::{
+    automation::parse_command,
+    config::{
+        CharacterProfile, ConfigStore, Credential, LoginMode as SavedLoginMode, Security,
+        WorldProfile,
+    },
+    logging::{LogOptions, TranscriptLogger},
+    login::{LoginAction, LoginConfig, LoginFailure, LoginMachine, LoginState},
+    worlds::{CatalogError, WorldCatalog},
+};
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+    time::Instant,
+};
+
+/// Menu labels and command templates used by the terminal menu.
+pub const MENU: &[(&str, &str)] = &[
+    ("List worlds", "world list"),
+    (
+        "Add world",
+        "world add <id> <name> <host> <port> [plain|tls]",
+    ),
+    ("Edit world", "world edit <id> <field=value> ..."),
+    ("Delete world", "world delete <id>"),
+    ("List characters", "character list <world-id>"),
+    (
+        "Add character",
+        "character add <world-id> <id> <name> <username> [auto=true] [credential=<key>]",
+    ),
+    (
+        "Edit character",
+        "character edit <world-id> <id> <field=value> ...",
+    ),
+    ("Delete character", "character delete <world-id> <id>"),
+    (
+        "Set character password",
+        "character password <world-id> <id> <password>",
+    ),
+    (
+        "Show settings",
+        "settings show <* or world or world/character>",
+    ),
+    (
+        "Logging settings",
+        "settings logging <* or world or world/character> enabled=on|off [directory=path filename=pattern rotation=daily|connection] or inherit",
+    ),
+    (
+        "History settings",
+        "settings history <* or world or world/character> limit=number persist=on|off or inherit",
+    ),
+];
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Profile {
+    pub world: WorldProfile,
+    pub character: Option<CharacterProfile>,
+}
+
+/// List manual world entries and one additional entry for every saved character.
+pub fn list(store: &ConfigStore) -> Vec<(String, Profile)> {
+    let Ok(worlds) = store.load_worlds() else {
+        return Vec::new();
+    };
+    worlds
+        .into_iter()
+        .flat_map(|world| {
+            let manual = std::iter::once((
+                world.name.clone(),
+                Profile {
+                    world: world.clone(),
+                    character: None,
+                },
+            ));
+            let characters = world.characters.clone().into_iter().map(move |character| {
+                (
+                    format!("{} / {}", world.name, character.name),
+                    Profile {
+                        world: world.clone(),
+                        character: Some(character),
+                    },
+                )
+            });
+            manual.chain(characters)
+        })
+        .collect()
+}
+
+/// Execute a small, scriptable world/character management command.
+pub fn manage(store: &ConfigStore, command: &str) -> Result<String, String> {
+    let words = parse_command(command).map_err(|error| error.to_string())?;
+    if words.is_empty() {
+        return Err("a management command is required".into());
+    }
+    match words[0].as_str() {
+        "world" => manage_world(store, &words[1..]),
+        "character" | "char" => manage_character(store, &words[1..]),
+        "settings" => manage_settings(store, &words[1..]),
+        "help" => {
+            Ok("world list|add|edit|delete; character list|add|edit|delete; settings show".into())
+        }
+        _ => Err("expected world, character, settings, or help".into()),
+    }
+}
+
+fn load_catalog(store: &ConfigStore) -> Result<WorldCatalog, String> {
+    WorldCatalog::load(store).map_err(|error| error.to_string())
+}
+fn save_catalog(store: &ConfigStore, catalog: &WorldCatalog) -> Result<(), String> {
+    catalog.save(store).map_err(|error| error.to_string())
+}
+fn catalog_error(error: CatalogError) -> String {
+    error.to_string()
+}
+
+fn manage_world(store: &ConfigStore, args: &[String]) -> Result<String, String> {
+    let Some(action) = args.first().map(String::as_str) else {
+        return Err("world requires list, add, edit, or delete".into());
+    };
+    let mut catalog = load_catalog(store)?;
+    match action {
+        "list" => {
+            if catalog.profiles().is_empty() {
+                return Ok("No worlds saved".into());
+            }
+            Ok(catalog
+                .profiles()
+                .iter()
+                .map(|world| {
+                    format!(
+                        "{}\t{}\t{}:{}",
+                        world.id, world.name, world.host, world.port
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n"))
+        }
+        "add" => {
+            if args.len() < 5 {
+                return Err("usage: world add <id> <name> <host> <port> [plain|tls]".into());
+            }
+            let mut world = WorldProfile::new(&args[1], &args[2], &args[3], parse_port(&args[4])?);
+            if let Some(security) = args.get(5) {
+                world.security = parse_security(security)?;
+            }
+            catalog.add(world).map_err(catalog_error)?;
+            save_catalog(store, &catalog)?;
+            Ok(format!("world added: {}", args[1]))
+        }
+        "edit" => {
+            if args.len() < 3 {
+                return Err("usage: world edit <id> field=value ...".into());
+            }
+            let id = &args[1];
+            let Some(existing) = catalog.get(id).cloned() else {
+                return Err(format!("world not found: {id}"));
+            };
+            let world = apply_world_fields(existing, &args[2..])?;
+            catalog.replace(world).map_err(catalog_error)?;
+            save_catalog(store, &catalog)?;
+            Ok(format!("world updated: {id}"))
+        }
+        "delete" => {
+            let Some(id) = args.get(1) else {
+                return Err("usage: world delete <id>".into());
+            };
+            catalog.delete(id).map_err(catalog_error)?;
+            save_catalog(store, &catalog)?;
+            Ok(format!("world deleted: {id}"))
+        }
+        _ => Err("world requires list, add, edit, or delete".into()),
+    }
+}
+
+fn manage_character(store: &ConfigStore, args: &[String]) -> Result<String, String> {
+    let Some(action) = args.first().map(String::as_str) else {
+        return Err("character requires list, add, edit, or delete".into());
+    };
+    let mut catalog = load_catalog(store)?;
+    match action {
+        "list" => {
+            let Some(world_id) = args.get(1) else {
+                return Err("usage: character list <world-id>".into());
+            };
+            let Some(world) = catalog.get(world_id) else {
+                return Err(format!("world not found: {world_id}"));
+            };
+            if world.characters.is_empty() {
+                return Ok(format!("No characters saved for {world_id}"));
+            }
+            Ok(world
+                .characters
+                .iter()
+                .map(|character| {
+                    format!(
+                        "{}\t{}\t{}",
+                        character.id, character.name, character.username
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n"))
+        }
+        "add" => {
+            if args.len() < 5 {
+                return Err("usage: character add <world-id> <id> <name> <username> [auto=true] [credential=key]".into());
+            }
+            let world_id = &args[1];
+            let Some(existing) = catalog.get(world_id).cloned() else {
+                return Err(format!("world not found: {world_id}"));
+            };
+            let mut character = CharacterProfile {
+                id: args[2].clone(),
+                name: args[3].clone(),
+                username: args[4].clone(),
+                credential_key: None,
+                auto_login: false,
+                logging: None,
+                history: None,
+            };
+            apply_character_fields(&mut character, &args[5..])?;
+            let mut world = existing;
+            world.characters.push(character.clone());
+            catalog.replace(world).map_err(catalog_error)?;
+            save_catalog(store, &catalog)?;
+            Ok(format!("character added: {}/{}", world_id, character.id))
+        }
+        "edit" => {
+            if args.len() < 4 {
+                return Err("usage: character edit <world-id> <id> field=value ...".into());
+            }
+            let world_id = &args[1];
+            let Some(mut world) = catalog.get(world_id).cloned() else {
+                return Err(format!("world not found: {world_id}"));
+            };
+            let Some(character) = world
+                .characters
+                .iter_mut()
+                .find(|character| character.id == args[2].as_str())
+            else {
+                return Err(format!("character not found: {}/{}", world_id, args[2]));
+            };
+            apply_character_fields(character, &args[3..])?;
+            catalog.replace(world).map_err(catalog_error)?;
+            save_catalog(store, &catalog)?;
+            Ok(format!("character updated: {}/{}", world_id, args[2]))
+        }
+        "password" => {
+            if args.len() < 4 {
+                return Err("usage: character password <world-id> <id> <password>".into());
+            }
+            let world_id = &args[1];
+            let character_id = &args[2];
+            let Some(mut world) = catalog.get(world_id).cloned() else {
+                return Err(format!("world not found: {world_id}"));
+            };
+            let Some(character) = world
+                .characters
+                .iter_mut()
+                .find(|character| character.id == character_id.as_str())
+            else {
+                return Err(format!("character not found: {world_id}/{character_id}"));
+            };
+            let key = character
+                .credential_key
+                .clone()
+                .unwrap_or_else(|| format!("{world_id}/{character_id}"));
+            character.credential_key = Some(key.clone());
+            catalog.replace(world).map_err(catalog_error)?;
+            save_catalog(store, &catalog)?;
+            let mut credentials = store
+                .load_credentials()
+                .map_err(|error| error.to_string())?;
+            credentials.credentials.insert(
+                key,
+                Credential {
+                    password: args[3].clone(),
+                },
+            );
+            store
+                .save_credentials(&credentials)
+                .map_err(|error| error.to_string())?;
+            Ok(format!("password saved for {world_id}/{character_id}"))
+        }
+        "delete" => {
+            if args.len() < 3 {
+                return Err("usage: character delete <world-id> <id>".into());
+            }
+            let world_id = &args[1];
+            let Some(mut world) = catalog.get(world_id).cloned() else {
+                return Err(format!("world not found: {world_id}"));
+            };
+            let before = world.characters.len();
+            world
+                .characters
+                .retain(|character| character.id != args[2].as_str());
+            if before == world.characters.len() {
+                return Err(format!("character not found: {}/{}", world_id, args[2]));
+            }
+            catalog.replace(world).map_err(catalog_error)?;
+            save_catalog(store, &catalog)?;
+            Ok(format!("character deleted: {}/{}", world_id, args[2]))
+        }
+        _ => Err("character requires list, add, edit, or delete".into()),
+    }
+}
+
+fn show_settings(store: &ConfigStore, args: &[String]) -> Result<String, String> {
+    if args.first().map(String::as_str) != Some("show") {
+        return Err("usage: settings show <world-id>".into());
+    }
+    let Some(id) = args.get(1) else {
+        return Err("usage: settings show <world-id>".into());
+    };
+    let defaults = store.load_settings().map_err(|e| e.to_string())?;
+    let mut logging = defaults.logging;
+    let mut history = defaults.history;
+    if id != "*" {
+        let (name, ch) = id
+            .split_once('/')
+            .map_or((id.as_str(), None), |(n, c)| (n, Some(c)));
+        let catalog = load_catalog(store)?;
+        let world = catalog.get(name).ok_or("Unknown world")?;
+        if !world.inherit_logging {
+            logging = world.logging.clone()
+        }
+        if !world.inherit_history {
+            history = world.history.clone()
+        }
+        if let Some(ch) = ch {
+            let character = world
+                .characters
+                .iter()
+                .find(|c| c.id == ch)
+                .ok_or("Unknown character")?;
+            if let Some(l) = &character.logging {
+                logging = l.clone()
+            }
+            if let Some(h) = &character.history {
+                history = h.clone()
+            }
+        }
+    }
+    Ok(format!(
+        "{id}\nlogging={} timestamps={} commands={} ansi={} rotation={:?}\ndirectory={} filename={}\nhistory_limit={} history_persist={}",
+        logging.enabled,
+        logging.timestamps,
+        logging.include_commands,
+        logging.preserve_ansi,
+        logging.rotation,
+        logging.directory.as_deref().unwrap_or("logs"),
+        logging.filename.as_deref().unwrap_or("{world}-{character}"),
+        history.limit,
+        history.persist
+    ))
+}
+
+fn manage_settings(store: &ConfigStore, args: &[String]) -> Result<String, String> {
+    match args.first().map(String::as_str) {
+        Some("show") => show_settings(store, args),
+        Some("logging" | "history") if args.len() >= 3 => {
+            let logging = args[0] == "logging";
+            let target = &args[1];
+            let inherit = args[2..] == ["inherit"];
+            let mut global = store.load_settings().map_err(|e| e.to_string())?;
+            let mut catalog = load_catalog(store)?;
+            let (id, character) = target
+                .split_once('/')
+                .map_or((target.as_str(), None), |(w, c)| (w, Some(c)));
+            let mut world = if id == "*" {
+                WorldProfile::new("*", "Defaults", "localhost", 1)
+            } else {
+                catalog.get(id).cloned().ok_or("Unknown world")?
+            };
+            let mut settings = world.clone();
+            if world.inherit_logging {
+                settings.logging = global.logging.clone()
+            }
+            if world.inherit_history {
+                settings.history = global.history.clone()
+            }
+            let ch = if let Some(c) = character {
+                Some(
+                    world
+                        .characters
+                        .iter_mut()
+                        .find(|p| p.id == c)
+                        .ok_or("Unknown character")?,
+                )
+            } else {
+                None
+            };
+            if let Some(c) = &ch {
+                if let Some(l) = &c.logging {
+                    settings.logging = l.clone()
+                }
+                if let Some(h) = &c.history {
+                    settings.history = h.clone()
+                }
+            }
+            if !inherit {
+                for field in &args[2..] {
+                    let k = field.split('=').next().unwrap_or_default();
+                    if !(if logging {
+                        matches!(
+                            k,
+                            "enabled"
+                                | "logging"
+                                | "timestamps"
+                                | "commands"
+                                | "ansi"
+                                | "filename"
+                                | "directory"
+                                | "rotation"
+                        )
+                    } else {
+                        matches!(k, "limit" | "persist")
+                    }) {
+                        return Err(format!("Invalid {} option {k}", args[0]));
+                    }
+                }
+                settings = apply_world_fields(settings, &args[2..])?;
+            }
+            if id == "*" {
+                if logging {
+                    global.logging = if inherit {
+                        Default::default()
+                    } else {
+                        settings.logging
+                    }
+                } else {
+                    global.history = if inherit {
+                        Default::default()
+                    } else {
+                        settings.history
+                    }
+                }
+                store.save_settings(&global).map_err(|e| e.to_string())?;
+            } else {
+                if let Some(c) = ch {
+                    if logging {
+                        c.logging = (!inherit).then_some(settings.logging)
+                    } else {
+                        c.history = (!inherit).then_some(settings.history)
+                    }
+                } else if logging {
+                    world.logging = settings.logging;
+                    world.inherit_logging = inherit
+                } else {
+                    world.history = settings.history;
+                    world.inherit_history = inherit
+                }
+                catalog.replace(world).map_err(catalog_error)?;
+                save_catalog(store, &catalog)?;
+            }
+            Ok(format!(
+                "Saved {} for {target}. Applies on connection.",
+                args[0]
+            ))
+        }
+        _ => Err("usage: settings show|logging|history ...".into()),
+    }
+}
+
+fn apply_world_fields(mut world: WorldProfile, fields: &[String]) -> Result<WorldProfile, String> {
+    for field in fields {
+        let (key, value) = field
+            .split_once('=')
+            .ok_or_else(|| format!("expected field=value, got {field}"))?;
+        match key {
+            "name" => world.name = value.to_owned(),
+            "host" => world.host = value.to_owned(),
+            "port" => world.port = parse_port(value)?,
+            "security" => world.security = parse_security(value)?,
+            "login" => {
+                world.login_mode = match value {
+                    "manual" => SavedLoginMode::Manual,
+                    "template" => SavedLoginMode::Template,
+                    "prompts" => SavedLoginMode::Prompts,
+                    _ => return Err("login must be manual, template, or prompts".into()),
+                }
+            }
+            "template" => world.connect_template = Some(value.to_owned()),
+            "username-prompt" => world.username_prompt = value.to_owned(),
+            "password-prompt" => world.password_prompt = value.to_owned(),
+            "directory" => world.logging.directory = (!value.is_empty()).then(|| value.to_owned()),
+            "filename" => world.logging.filename = (!value.is_empty()).then(|| value.to_owned()),
+            "rotation" => {
+                world.logging.rotation = match value {
+                    "daily" => crate::config::LogRotation::Daily,
+                    "connection" => crate::config::LogRotation::PerConnection,
+                    _ => return Err("Use daily or connection".into()),
+                }
+            }
+            "logging" => world.logging.enabled = parse_bool(value)?,
+            "enabled" => world.logging.enabled = parse_bool(value)?,
+            "timestamps" => world.logging.timestamps = parse_bool(value)?,
+            "commands" => world.logging.include_commands = parse_bool(value)?,
+            "ansi" => world.logging.preserve_ansi = parse_bool(value)?,
+            "history-limit" => {
+                world.history.limit = value
+                    .parse()
+                    .map_err(|_| "history-limit must be a positive number".to_owned())?
+            }
+            "limit" => {
+                world.history.limit = value
+                    .parse()
+                    .map_err(|_| "limit must be a positive number".to_owned())?
+            }
+            "persist-history" => world.history.persist = parse_bool(value)?,
+            "persist" => world.history.persist = parse_bool(value)?,
+            _ => return Err(format!("unknown world field: {key}")),
+        }
+        match key {
+            "logging" | "enabled" | "timestamps" | "commands" | "ansi" | "directory"
+            | "filename" | "rotation" => world.inherit_logging = false,
+            "persist" | "persist-history" | "limit" | "history-limit" => {
+                world.inherit_history = false
+            }
+            _ => {}
+        }
+    }
+    if world.history.limit == 0 {
+        return Err("History limit must be positive".into());
+    }
+    Ok(world)
+}
+
+fn apply_character_fields(
+    character: &mut CharacterProfile,
+    fields: &[String],
+) -> Result<(), String> {
+    for field in fields {
+        let (key, value) = field
+            .split_once('=')
+            .ok_or_else(|| format!("expected field=value, got {field}"))?;
+        match key {
+            "name" => character.name = value.to_owned(),
+            "username" => character.username = value.to_owned(),
+            "auto" | "auto-login" => character.auto_login = parse_bool(value)?,
+            "credential" => character.credential_key = Some(value.to_owned()),
+            _ => return Err(format!("unknown character field: {key}")),
+        }
+    }
+    Ok(())
+}
+
+fn parse_port(value: &str) -> Result<u16, String> {
+    let port: u16 = value
+        .parse()
+        .map_err(|_| "port must be a number from 1 to 65535".to_owned())?;
+    if port == 0 {
+        Err("port must be a number from 1 to 65535".into())
+    } else {
+        Ok(port)
+    }
+}
+
+fn parse_security(value: &str) -> Result<Security, String> {
+    match value {
+        "plain" => Ok(Security::Plain),
+        "tls" => Ok(Security::Tls),
+        _ => Err("security must be plain or tls".into()),
+    }
+}
+
+fn parse_bool(value: &str) -> Result<bool, String> {
+    match value {
+        "1" | "true" | "yes" | "on" => Ok(true),
+        "0" | "false" | "no" | "off" => Ok(false),
+        _ => Err(format!("expected boolean, got {value}")),
+    }
+}
+
+/// Runtime state for one selected world/character profile.
+pub struct Player {
+    pub profile: Profile,
+    login: LoginMachine,
+    logger: Option<TranscriptLogger>,
+    history: Vec<String>,
+    history_limit: usize,
+    history_path: Option<PathBuf>,
+    password: String,
+    redaction_buffer: String,
+    last_error: Option<String>,
+}
+
+impl Player {
+    pub fn new(store: &ConfigStore, profile: &Profile) -> Result<Self, String> {
+        let global = store.load_settings().map_err(|error| error.to_string())?;
+        let character = profile.character.as_ref();
+        let effective_logging = character
+            .and_then(|character| character.logging.clone())
+            .or_else(|| {
+                profile
+                    .world
+                    .inherit_logging
+                    .then(|| global.logging.clone())
+            })
+            .unwrap_or_else(|| profile.world.logging.clone());
+        let effective_history = character
+            .and_then(|character| character.history.clone())
+            .or_else(|| {
+                profile
+                    .world
+                    .inherit_history
+                    .then(|| global.history.clone())
+            })
+            .unwrap_or_else(|| profile.world.history.clone());
+        let mut effective_profile = profile.clone();
+        effective_profile.world.logging = effective_logging.clone();
+        effective_profile.world.history = effective_history.clone();
+        effective_profile.world.inherit_logging = false;
+        effective_profile.world.inherit_history = false;
+        let profile = &effective_profile;
+        let credentials = store
+            .load_credentials()
+            .map_err(|error| error.to_string())?;
+        let credential_key = character.and_then(|character| character.credential_key.as_deref());
+        let password = credential_key
+            .and_then(|key| credentials.credentials.get(key))
+            .map(|credential| credential.password.clone())
+            .unwrap_or_default();
+        let auto_login = character.is_some_and(|character| character.auto_login);
+        if auto_login && credential_key.is_none() {
+            return Err("auto-login character has no credential key".into());
+        }
+        if auto_login
+            && credential_key.is_some()
+            && !credentials
+                .credentials
+                .contains_key(credential_key.unwrap())
+        {
+            return Err("auto-login credential is missing".into());
+        }
+        let username = character
+            .map(|character| character.username.clone())
+            .unwrap_or_default();
+        let mut config = if !auto_login {
+            LoginConfig::manual()
+        } else {
+            match &profile.world.login_mode {
+                SavedLoginMode::Manual => LoginConfig::manual(),
+                SavedLoginMode::Template => LoginConfig::template(
+                    username,
+                    password.clone(),
+                    profile
+                        .world
+                        .connect_template
+                        .clone()
+                        .unwrap_or_else(|| "connect {name} {password}".to_owned()),
+                ),
+                SavedLoginMode::Prompts => LoginConfig::prompts(
+                    username,
+                    password.clone(),
+                    profile.world.username_prompt.clone(),
+                    profile.world.password_prompt.clone(),
+                ),
+            }
+        };
+        config.password = password.clone();
+        let login = LoginMachine::new(config)
+            .map_err(|error| format!("invalid login configuration: {error:?}"))?;
+        let history_path = effective_profile
+            .world
+            .history
+            .persist
+            .then(|| history_path(store, &effective_profile));
+        let mut history = if let Some(path) = &history_path {
+            load_history(path).map_err(|error| error.to_string())?
+        } else {
+            Vec::new()
+        };
+        history.retain(|entry| password.is_empty() || !entry.contains(&password));
+        history.drain(..history.len().saturating_sub(effective_history.limit.max(1)));
+        let logger = if effective_profile.world.logging.enabled {
+            let options = LogOptions::for_connection(
+                &store.paths.logs_directory(),
+                &effective_profile.world.id,
+                character.map(|character| character.id.as_str()),
+                &effective_profile.world.logging,
+            );
+            Some(TranscriptLogger::start(options).map_err(|error| error.to_string())?)
+        } else {
+            None
+        };
+        Ok(Self {
+            profile: effective_profile,
+            login,
+            logger,
+            history,
+            history_limit: effective_history.limit.max(1),
+            history_path,
+            password,
+            redaction_buffer: String::new(),
+            last_error: None,
+        })
+    }
+
+    /// Begin automatic login. Returned strings are complete CRLF-terminated commands.
+    pub fn connected(&mut self) -> Vec<String> {
+        self.login
+            .start(Instant::now())
+            .into_iter()
+            .filter_map(|action| match action {
+                LoginAction::Send(command) => {
+                    if !command.sensitive {
+                        self.log_command(&command.text);
+                    }
+                    Some(command.text)
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Feed server text to the prompt matcher and return any login commands to send.
+    pub fn receive(&mut self, text: &str) -> Vec<String> {
+        self.login
+            .receive(text.as_bytes(), Instant::now())
+            .into_iter()
+            .filter_map(|action| match action {
+                LoginAction::Send(command) => {
+                    if !command.sensitive {
+                        self.log_command(&command.text);
+                    }
+                    Some(command.text)
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Advance login timeout handling and return a user-facing status when it changes.
+    pub fn tick(&mut self) -> Option<String> {
+        self.login
+            .tick(Instant::now())
+            .into_iter()
+            .find_map(|action| match action {
+                LoginAction::Retry { attempt } => Some(format!(
+                    "login prompt timed out, retrying attempt {attempt}"
+                )),
+                LoginAction::Failed(LoginFailure::TimedOut { attempts }) => {
+                    Some(format!("login timed out after {attempts} attempt(s)"))
+                }
+                LoginAction::Failed(LoginFailure::ConnectionClosed) => {
+                    Some("connection closed during login".into())
+                }
+                _ => None,
+            })
+    }
+
+    pub fn output_line(&mut self, ansi: &str) {
+        if let Some(logger) = &self.logger
+            && let Err(e) = logger.append_output(self.redact(ansi))
+        {
+            self.last_error = Some(e.to_string())
+        }
+    }
+    pub fn output(&mut self, ansi: &str) {
+        if self.logger.is_none() {
+            return;
+        }
+        self.redaction_buffer.push_str(ansi);
+        let safe = self.redact(&self.redaction_buffer);
+        self.redaction_buffer = safe;
+        let hold = self.password.chars().count().saturating_sub(1);
+        if self.redaction_buffer.chars().count() <= hold {
+            return;
+        }
+        let mut split = self
+            .redaction_buffer
+            .char_indices()
+            .nth(self.redaction_buffer.chars().count() - hold)
+            .map(|(index, _)| index)
+            .unwrap_or(self.redaction_buffer.len());
+        if let Some(marker_start) = self.redaction_buffer.rfind("<redacted>") {
+            let marker_end = marker_start + "<redacted>".len();
+            if marker_start < split && marker_end > split {
+                split = marker_end;
+            }
+        }
+        let output = self.redaction_buffer[..split].to_owned();
+        self.redaction_buffer.drain(..split);
+        if let Some(logger) = &self.logger
+            && let Err(error) = logger.append_output(output)
+        {
+            self.last_error = Some(error.to_string());
+        }
+    }
+
+    pub fn sent(&mut self, command: &str, outgoing: &str) {
+        let secret = self.sensitive()
+            || (!self.password.is_empty()
+                && (command.contains(&self.password) || outgoing.contains(&self.password)));
+        if !secret && !command.trim().is_empty() {
+            self.history.push(command.to_owned());
+            if self.history.len() > self.history_limit {
+                let remove = self.history.len() - self.history_limit;
+                self.history.drain(..remove);
+            }
+        }
+        if !secret {
+            self.log_command(outgoing);
+        }
+    }
+
+    pub fn history(&self) -> Vec<String> {
+        self.history.clone()
+    }
+    pub fn redact(&self, text: &str) -> String {
+        crate::login::redact_secrets(text, [self.password.as_str()])
+    }
+    pub fn sensitive(&self) -> bool {
+        self.login.state() == LoginState::WaitingForPassword
+    }
+    pub fn last_error(&self) -> Option<&str> {
+        self.last_error.as_deref()
+    }
+
+    fn log_command(&mut self, command: &str) {
+        let command = self.redact(command);
+        if let Some(logger) = &self.logger
+            && let Err(error) = logger.append_command(command)
+        {
+            self.last_error = Some(error.to_string());
+        }
+    }
+}
+
+impl Drop for Player {
+    fn drop(&mut self) {
+        if let Some(path) = &self.history_path {
+            let _ = save_history(path, &self.history);
+        }
+        if let Some(logger) = self.logger.take() {
+            if !self.redaction_buffer.is_empty() {
+                let _ = logger.append_output(self.redact(&self.redaction_buffer));
+            }
+            let _ = logger.shutdown();
+        }
+    }
+}
+
+fn history_path(store: &ConfigStore, profile: &Profile) -> PathBuf {
+    let character = profile
+        .character
+        .as_ref()
+        .map(|character| character.id.as_str())
+        .unwrap_or("manual");
+    store.paths.history_directory().join(format!(
+        "{}-{}.history",
+        safe_component(&profile.world.id),
+        safe_component(character)
+    ))
+}
+
+fn safe_component(value: &str) -> String {
+    let result: String = value
+        .chars()
+        .map(|character| {
+            if character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | '.') {
+                character
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if result.is_empty() || result == "." || result == ".." {
+        "profile".into()
+    } else {
+        result
+    }
+}
+
+fn load_history(path: &Path) -> io::Result<Vec<String>> {
+    match fs::read_to_string(path) {
+        Ok(text) => Ok(text.lines().map(ToOwned::to_owned).collect()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(error) => Err(error),
+    }
+}
+
+fn save_history(path: &Path, history: &[String]) -> io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let temporary = path.with_extension("history.tmp");
+    fs::write(
+        &temporary,
+        history.join("\n") + if history.is_empty() { "" } else { "\n" },
+    )?;
+    fs::rename(temporary, path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{ConfigPaths, Credential, CredentialsFile, LoginMode as SavedLoginMode};
+
+    fn store(label: &str) -> ConfigStore {
+        let root = std::env::temp_dir().join(format!(
+            "mushr-profiles-test-{}-{label}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        ConfigStore::new(ConfigPaths::new(root))
+    }
+
+    #[test]
+    fn management_commands_cover_worlds_and_characters() {
+        let store = store("manage");
+        manage(&store, "world add ares Ares mud.example 4201 tls").unwrap();
+        manage(&store, "character add ares hero Hero Nimvale auto=false").unwrap();
+        assert_eq!(list(&store).len(), 2);
+        assert!(
+            manage(&store, "world edit ares logging=on persist-history=true")
+                .unwrap()
+                .contains("updated")
+        );
+        assert!(
+            manage(&store, "settings show ares")
+                .unwrap()
+                .contains("logging=true")
+        );
+        manage(&store, "character delete ares hero").unwrap();
+        assert_eq!(list(&store).len(), 1);
+        let _ = fs::remove_dir_all(store.paths.root);
+    }
+
+    #[test]
+    fn prompt_player_keeps_secrets_out_of_history() {
+        let store = store("player");
+        let mut world = WorldProfile::new("ares", "Ares", "mud.example", 4201);
+        world.login_mode = SavedLoginMode::Prompts;
+        world.logging.enabled = true;
+        world.history.persist = true;
+        world.inherit_history = false;
+        world.inherit_logging = false;
+        world.characters.push(CharacterProfile {
+            id: "hero".into(),
+            name: "Hero".into(),
+            username: "Nimvale".into(),
+            credential_key: Some("ares/hero".into()),
+            auto_login: true,
+            logging: None,
+            history: None,
+        });
+        store.save_worlds(&[world.clone()]).unwrap();
+        let mut credentials = CredentialsFile::default();
+        credentials.credentials.insert(
+            "ares/hero".into(),
+            Credential {
+                password: "secret".into(),
+            },
+        );
+        store.save_credentials(&credentials).unwrap();
+        let profile = Profile {
+            world,
+            character: Some(CharacterProfile {
+                id: "hero".into(),
+                name: "Hero".into(),
+                username: "Nimvale".into(),
+                credential_key: Some("ares/hero".into()),
+                auto_login: true,
+                logging: None,
+                history: None,
+            }),
+        };
+        let mut player = Player::new(&store, &profile).unwrap();
+        assert!(player.connected().is_empty());
+        assert_eq!(player.receive("Name:"), vec!["Nimvale\r\n"]);
+        assert_eq!(player.receive("Password:"), vec!["secret\r\n"]);
+        assert!(!player.sensitive());
+        player.sent("secret", "secret\r\n");
+        player.sent("look", "look\r\n");
+        player.output("Welcome secret\n");
+        assert_eq!(player.history(), vec!["look"]);
+        assert_eq!(player.redact("Welcome secret"), "Welcome <redacted>");
+        drop(player);
+        let history =
+            fs::read_to_string(store.paths.history_directory().join("ares-hero.history")).unwrap();
+        assert!(!history.contains("secret"));
+        let log = fs::read_to_string(
+            fs::read_dir(store.paths.logs_directory())
+                .unwrap()
+                .next()
+                .unwrap()
+                .unwrap()
+                .path(),
+        )
+        .unwrap();
+        assert!(!log.contains("secret"));
+        assert!(log.contains("<redacted>"));
+        let _ = fs::remove_dir_all(store.paths.root);
+    }
+
+    #[test]
+    fn settings_inherit_and_override_by_profile() {
+        let store = store("overrides");
+        for cmd in [
+            "world add a A localhost 4000",
+            "character add a bob Bob Bob",
+            "settings history * limit=100",
+            "settings logging * enabled=on",
+            "settings history a limit=50",
+            "settings logging a/bob enabled=off",
+            "settings history a/bob limit=25",
+        ] {
+            manage(&store, cmd).unwrap();
+        }
+        let profiles = list(&store);
+        let manual = Player::new(&store, &profiles[0].1).unwrap();
+        let bob = Player::new(&store, &profiles[1].1).unwrap();
+        assert_eq!(manual.profile.world.history.limit, 50);
+        assert!(manual.profile.world.logging.enabled);
+        assert_eq!(bob.profile.world.history.limit, 25);
+        assert!(!bob.profile.world.logging.enabled);
+        drop((bob, manual));
+        manage(&store, "settings history a/bob inherit").unwrap();
+        manage(&store, "settings history a inherit").unwrap();
+        let inherited = Player::new(&store, &list(&store)[1].1).unwrap();
+        assert_eq!(inherited.profile.world.history.limit, 100);
+        drop(inherited);
+        fs::remove_dir_all(store.paths.root).unwrap();
+    }
+}

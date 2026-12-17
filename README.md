@@ -1,0 +1,35 @@
+# mushr
+
+A Rust terminal client for MUSH, MUD and MUX worlds. Each connection has its own command editor, history, scrollback and pane layout. The client continues reading other worlds while you browse menus or scroll back.
+
+## Start playing
+
+Install a current stable Rust toolchain. Linux builds also need pkg-config and OpenSSL development headers. Run `cargo run --locked` in a UTF-8 terminal with VT support, or build an optimized binary with `cargo build --release --locked`.
+
+Choose **Quick connect** and enter a host and port. Use `tls://host:port` for certificate-verified TLS. Plain `host:port` sends traffic and passwords unencrypted. Both formats also work as command-line arguments.
+
+1. Press **F3** and select **Add world**. Enter the arguments in the order shown, for example `home "My World" example.org 4201 tls`. Replace the example host and port with your server's details.
+2. Open F3 again and choose the saved world. For automatic login, follow the [profile guide](docs/profiles.md). Saved passwords are plaintext in a separate private file. Anyone who can read the file or a backup can read the passwords.
+3. Press **F2** for the menu. Navigate with Tab or arrows, select with Enter and go back with Escape. Forms accept the displayed arguments only. Quote arguments that contain spaces.
+4. To keep pages separate, open **Automation → Add trigger** and enter `pages literal "pages you:" move:Pages bell`. The next matching line opens a pane. Use **F6** to focus it, **F5** for live output alongside history and **Ctrl+End** to return to the newest messages.
+5. Press **F4** and type to filter command history. Enter restores a command for editing. With bracketed paste, line breaks become spaces and you can review the result before sending.
+
+Press **F11** before entering a secret manually if the server doesn't request hidden input. Hidden commands bypass aliases, command history and outgoing transcripts. Use **F10** to quit with confirmation.
+
+## Reference
+
+- [Worlds, characters, transcripts and persistent history](docs/profiles.md)
+- [Panes, triggers, aliases and rule inheritance](docs/panes.md)
+- [Keyboard shortcuts and mouse controls](docs/controls.md)
+
+Telnet negotiation includes NAWS, TTYPE, ECHO, SGA, GA and EOR handling. GMCP provides room and vitals information on compatible worlds. MCCP2 decompresses incoming traffic. In **Settings → Connection protocols**, enter a world ID or `*` followed by GMCP and MCCP2 preferences, for example `home on off`. Changes apply to new connections.
+
+Configuration lives in `~/Library/Application Support/mushr` on macOS, `$XDG_CONFIG_HOME/mushr` (default `~/.config/mushr`) on Linux and `%APPDATA%\mushr` on Windows. Close the client before editing JSON by hand. Keep credentials, logs and history private.
+
+## Development
+
+Run `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings` and `cargo test --locked -- --include-ignored`. The last command includes tests that listen on loopback. On Unix, build with `cargo build --locked` and run `python3 tests/terminal_smoke.py` and `python3 tests/sessions.py` to exercise the terminal against local mock worlds.
+
+The application implements its own terminal interface, layout engine, Telnet state machine and automation. Platform bindings use libc and windows-sys. Unicode segmentation and width handle editing and display. The regex crate matches triggers, miniz_oxide handles zlib, and native-tls handles certificate verification. Serde derives and serde_json provide typed configuration and JSON support. The lockfile pins the dependency graph.
+
+Released under [GPL-3.0-or-later](LICENSE). See [Contributing](CONTRIBUTING.md).

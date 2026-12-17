@@ -1,0 +1,822 @@
+use super::*;
+#[derive(Clone)]
+enum Choice {
+    Menu(&'static str),
+    Action(String),
+    Connect(usize),
+    Switch(usize),
+    Form(&'static str, &'static str),
+    Run(String),
+    Recall(String),
+    Confirm(Box<Choice>),
+    Back,
+}
+type Items = Vec<(String, Choice)>;
+pub(super) struct Overlay {
+    title: String,
+    items: Items,
+    index: usize,
+    edit: InputBuffer,
+    form: Option<&'static str>,
+    history: bool,
+    back: Option<Box<Self>>,
+}
+fn clip(text: &str, width: usize) -> String {
+    let mut used = 0;
+    clean(text)
+        .graphemes(true)
+        .take_while(|g| {
+            used += g.width();
+            used <= width
+        })
+        .collect()
+}
+fn edit(input: &mut InputBuffer, key: Key) {
+    match key {
+        Key::Text(c) if !c.is_control() && input.text().len() < 65536 => input.insert(c),
+        Key::Paste(s) => {
+            if input.text().len() + s.len() <= 65536 {
+                input.insert_str(&clean(&s.replace(['\r', '\n'], " ")))
+            }
+        }
+        Key::Action(a) => {
+            match a.as_str() {
+                "left" => input.left(),
+                "right" => input.right(),
+                "wordleft" => input.word_left(),
+                "wordright" => input.word_right(),
+                "home" => input.home(),
+                "end" => input.end(),
+                "backspace" => input.backspace(),
+                "delete" => input.delete(),
+                "up" => input.history_up(),
+                "down" => input.history_down(),
+                _ => false,
+            };
+        }
+        _ => {}
+    }
+}
+impl Overlay {
+    fn filtered(&self) -> Vec<&(String, Choice)> {
+        let q = self.edit.text().to_lowercase();
+        self.items
+            .iter()
+            .filter(|(s, _)| !self.history || s.to_lowercase().contains(&q))
+            .collect()
+    }
+    fn offset(&self, n: usize) -> usize {
+        self.index.saturating_add(1).saturating_sub(n)
+    }
+    fn mask(&self) -> bool {
+        self.form
+            .is_some_and(|s| s.to_lowercase().contains("password"))
+    }
+}
+impl App {
+    fn overlay(&mut self, title: &str, items: Items) {
+        self.overlay = Some(Overlay {
+            title: title.into(),
+            items,
+            index: 0,
+            edit: InputBuffer::new(),
+            form: None,
+            history: false,
+            back: self.overlay.take().map(Box::new),
+        })
+    }
+    pub(super) fn menu(&mut self, name: &'static str) {
+        use Choice::*;
+        let mut items: Items = vec![];
+        let action = |s: &str| Action(s.into());
+        match name {
+            "Menu" => {
+                for n in [
+                    "Worlds",
+                    "Connections",
+                    "Panes",
+                    "Automation",
+                    "Settings",
+                    "Help",
+                ] {
+                    items.push((format!("{n}  ›"), Menu(n)))
+                }
+            }
+            "Worlds" => {
+                items.push(("Quick connect".into(), action("quick")));
+                for (i, (label, _)) in profiles::list(&self.store).iter().enumerate() {
+                    items.push((label.clone(), Connect(i)))
+                }
+                for &(l, c) in profiles::MENU {
+                    items.push((l.into(), Form(l, c)))
+                }
+            }
+            "Connections" => {
+                for (i, s) in self.sessions.iter().enumerate() {
+                    items.push((s.label(), Switch(i)))
+                }
+                for a in ["Disconnect", "Reconnect", "Close"] {
+                    items.push((a.into(), Confirm(Box::new(action(&a.to_lowercase())))))
+                }
+            }
+            "Panes" | "Automation" => {
+                if name == "Panes" {
+                    items.extend([
+                        ("Next pane".into(), action("nextpane")),
+                        ("Live and history".into(), action("split")),
+                        ("Input history".into(), action("history")),
+                    ]);
+                }
+                for &(l, c) in panes::MENU {
+                    let rule = format!("{l} {c}").to_lowercase();
+                    if ["alias", "trigger", "rule", "preview", "scope"]
+                        .iter()
+                        .any(|k| rule.contains(k))
+                        == (name == "Automation")
+                    {
+                        items.push((l.into(), Form(l, c)))
+                    }
+                }
+            }
+            "Settings" => {
+                items.push((
+                    "Connection protocols".into(),
+                    Form(
+                        "Connection protocols",
+                        "protocols <world-id or *> <GMCP on|off> <MCCP2 on|off>",
+                    ),
+                ));
+                items.push(("Appearance".into(), Menu("Appearance")));
+                items.push(("Keyboard shortcuts".into(), Menu("Help")));
+                for &(l, c) in controls::MENU {
+                    items.push((l.into(), Form(l, c)))
+                }
+                for &(l, c) in profiles::MENU {
+                    items.push((l.into(), Form(l, c)))
+                }
+            }
+            "Appearance" => {
+                for a in ["Cyan", "Green", "Magenta", "Blue", "Toggle status"] {
+                    items.push((a.into(), action(a)))
+                }
+            }
+            "Help" => {
+                items.push((
+                    format!("mushr {} • GPL-3.0-or-later", env!("CARGO_PKG_VERSION")),
+                    Back,
+                ));
+                for b in self.controls.bindings() {
+                    items.push((b, Back))
+                }
+            }
+            _ => {}
+        }
+        if name == "Menu" {
+            items.push(("Quit".into(), action("quit")))
+        }
+        self.overlay(name, items)
+    }
+    fn choose(&mut self, c: Choice) -> Result<()> {
+        use Choice::*;
+        match c {
+            Back => self.overlay = self.overlay.take().and_then(|o| o.back.map(|b| *b)),
+            Menu(n) => self.menu(n),
+            Confirm(c) => self.overlay(
+                "Confirm action?",
+                vec![("Cancel".into(), Back), ("Confirm".into(), *c)],
+            ),
+            Connect(i) => {
+                let (_, p) = profiles::list(&self.store)
+                    .into_iter()
+                    .nth(i)
+                    .ok_or("World unavailable")?;
+                self.request_open(p)?
+            }
+            Switch(i) => {
+                self.overlay = None;
+                self.switch(i)
+            }
+            Recall(text) => {
+                self.current()?.editor.set_text(text);
+                self.overlay = None
+            }
+            Action(a) => {
+                self.overlay = None;
+                self.action(&a)?
+            }
+            Form(label, cmd) => {
+                if !cmd.contains('<') {
+                    let run = Run(cmd.into());
+                    return self.choose(if destructive(label) {
+                        Confirm(Box::new(run))
+                    } else {
+                        run
+                    });
+                }
+                self.overlay(label, vec![]);
+                let o = self.overlay.as_mut().unwrap();
+                o.form = Some(cmd);
+                o.edit.clear()
+            }
+            Run(cmd) => {
+                let group = self
+                    .overlay
+                    .as_ref()
+                    .and_then(|o| o.form.or_else(|| o.back.as_ref().and_then(|b| b.form)));
+                let msg = if let Some(address) = cmd.strip_prefix("quick ") {
+                    self.quick(address.trim())?;
+                    String::new()
+                } else if let Some(args) = cmd.strip_prefix("protocols ") {
+                    network::configure(&self.store, args)?
+                } else if controls::MENU
+                    .iter()
+                    .any(|&(_, t)| group == Some(t) || t == cmd)
+                {
+                    self.controls.command(&cmd)?
+                } else if profiles::MENU
+                    .iter()
+                    .any(|&(_, t)| group == Some(t) || t == cmd)
+                {
+                    profiles::manage(&self.store, &cmd)?
+                } else {
+                    let active = self.active;
+                    let msg = self.current()?.panes.command(&cmd)?;
+                    for (i, s) in self.sessions.iter_mut().enumerate() {
+                        if i != active {
+                            let _ = s.panes.command("reload");
+                        }
+                    }
+                    msg
+                };
+                self.overlay = None;
+                if msg.contains('\n') || msg.width() > self.size.0 as usize {
+                    let width = (self.size.0 as usize).saturating_sub(5).max(1);
+                    let mut lines = vec![];
+                    for text in msg.lines() {
+                        let mut row = String::new();
+                        for g in text.graphemes(true) {
+                            if row.width() + g.width() > width {
+                                lines.push((row, Choice::Back));
+                                row = String::new()
+                            }
+                            row.push_str(g)
+                        }
+                        lines.push((row, Choice::Back))
+                    }
+                    self.overlay("Details", lines);
+                } else {
+                    self.notice = msg
+                }
+            }
+        }
+        Ok(())
+    }
+    fn request_open(&mut self, p: Profile) -> Result<()> {
+        if p.world.security == Security::Plain && p.character.as_ref().is_some_and(|c| c.auto_login)
+        {
+            self.overlay(
+                "Plain TCP exposes your password",
+                vec![
+                    ("Cancel".into(), Choice::Back),
+                    (
+                        "Send credentials over plain TCP".into(),
+                        Choice::Action("accept".into()),
+                    ),
+                ],
+            );
+            self.pending = Some(p);
+        } else {
+            self.open(p)?;
+            self.overlay = None
+        }
+        Ok(())
+    }
+    fn switch(&mut self, index: usize) {
+        if let Some(s) = self.sessions.get_mut(index) {
+            self.active = index;
+            s.unread = false
+        }
+    }
+    fn action(&mut self, a: &str) -> Result<()> {
+        let n = self.sessions.len();
+        match a {
+            "menu" => self.menu("Menu"),
+            "worlds" => self.menu("Worlds"),
+            "help" => self.menu("Help"),
+            "quick" => self.choose(Choice::Form(
+                "Connect",
+                "quick <host:port or tls://host:port>",
+            ))?,
+            "accept" => {
+                let p = self.pending.take().ok_or("Select a character")?;
+                self.open(p)?
+            }
+            "quit" => self.choose(Choice::Confirm(Box::new(Choice::Action(
+                "interrupt".into(),
+            ))))?,
+            "interrupt" => self.quit = true,
+            "history" => {
+                let items = self
+                    .current()?
+                    .editor
+                    .history()
+                    .iter()
+                    .rev()
+                    .map(|s| (s.into(), Choice::Recall(s.into())))
+                    .collect();
+                self.overlay("Command history", items);
+                self.overlay.as_mut().unwrap().history = true
+            }
+            "prev" if n > 0 => self.switch((self.active + n - 1) % n),
+            "next" if n > 0 => self.switch((self.active + 1) % n),
+            "close" if n > 0 => {
+                self.sessions.remove(self.active);
+                self.active = self.active.min(n.saturating_sub(2));
+            }
+            "disconnect" => {
+                let s = self.current()?;
+                let _ = s.tx.try_send(Command::Close);
+            }
+            "reconnect" => {
+                let p = self.current()?.profile.clone();
+                let _ = self.current()?.tx.try_send(Command::Close);
+                self.request_open(p)?
+            }
+            "hide" => {
+                let s = self.current()?;
+                s.hidden = !s.hidden;
+                self.notice = if s.hidden {
+                    "Hidden input"
+                } else {
+                    "Normal input"
+                }
+                .into()
+            }
+            "nextpane" => self.current()?.panes.next(),
+            "split" => self.current()?.panes.split_history(),
+            "pageup" | "pagedown" | "live" => {
+                let d = i32::from(self.size.1.saturating_sub(5));
+                self.current()?.panes.scroll(if a == "live" {
+                    0
+                } else if a == "pageup" {
+                    d
+                } else {
+                    -d
+                })
+            }
+            "enter" => self.current()?.submit()?,
+            "Green" | "Cyan" | "Magenta" | "Blue" | "Toggle status" => {
+                match a {
+                    "Green" => self.theme = 32,
+                    "Magenta" => self.theme = 35,
+                    "Blue" => self.theme = 34,
+                    "Cyan" => self.theme = 36,
+                    _ => self.show_status = !self.show_status,
+                }
+                self.store.ensure_directories().map_err(|e| e.to_string())?;
+                mushr::config::write_json_atomic(
+                    &self.store.paths.root.join("appearance.json"),
+                    &(self.theme, self.show_status),
+                    false,
+                )
+                .map_err(|e| e.to_string())?
+            }
+            _ if a.starts_with("select") => {
+                if let Ok(i) = a[6..].parse::<usize>() {
+                    self.switch(i.saturating_sub(1))
+                }
+            }
+            _ => {
+                if let Ok(s) = self.current() {
+                    edit(&mut s.editor, Key::Action(a.into()))
+                }
+            }
+        }
+        Ok(())
+    }
+    pub(super) fn key(&mut self, key: Key) -> Result<()> {
+        let h = self.size.1 as usize;
+        let count = h.saturating_sub(5).max(1);
+        if let Key::Action(a) = &key {
+            if a == "interrupt" {
+                self.quit = true;
+                return Ok(());
+            }
+            if a == "esc" {
+                return self.choose(Choice::Back);
+            }
+            if a == "history" && self.overlay.as_ref().is_some_and(|o| o.history) {
+                self.overlay = None;
+                return Ok(());
+            }
+            if matches!(a.as_str(), "help" | "worlds" | "menu" | "quick" | "quit") {
+                self.overlay = None;
+                return self.action(a);
+            }
+        }
+        if let Some(o) = &mut self.overlay {
+            let n = o.filtered().len();
+            let mut select = false;
+            match &key {
+                Key::Action(a) if a == "enter" => select = true,
+                Key::Action(a)
+                    if matches!(a.as_str(), "down" | "tab" | "up" | "pageup" | "pagedown")
+                        && n > 0 =>
+                {
+                    o.index = match a.as_str() {
+                        "up" => (o.index + n - 1) % n,
+                        "pageup" => o.index.saturating_sub(count),
+                        "pagedown" => (o.index + count).min(n - 1),
+                        _ => (o.index + 1) % n,
+                    }
+                }
+                Key::Mouse(_, y, b, false) if n > 0 => match b {
+                    64 => o.index = o.index.saturating_sub(1),
+                    65 => o.index = (o.index + 1).min(n - 1),
+                    0 if *y >= 2 && *y < count + 2 => {
+                        let i = o.offset(count) + y - 2;
+                        if i < n {
+                            o.index = i;
+                            select = true
+                        }
+                    }
+                    _ => {}
+                },
+                _ if o.form.is_some() || o.history => {
+                    edit(&mut o.edit, key);
+                    o.index = 0
+                }
+                _ => {}
+            }
+            if select {
+                if let Some(template) = o.form {
+                    let cmd = format!("{}{}", template.split_once('<').unwrap().0, o.edit.text());
+                    if destructive(&o.title) || o.mask() {
+                        let t = if o.mask() {
+                            "Save plaintext password on disk?"
+                        } else {
+                            "Confirm change?"
+                        };
+                        self.overlay(
+                            t,
+                            vec![
+                                ("Cancel".into(), Choice::Back),
+                                ("Confirm".into(), Choice::Run(cmd)),
+                            ],
+                        );
+                        self.overlay.as_mut().unwrap().form = None;
+                    } else {
+                        self.choose(Choice::Run(cmd))?
+                    }
+                } else if let Some((_, c)) = o.filtered().get(o.index) {
+                    let choice = c.clone();
+                    self.choose(choice)?
+                }
+            }
+            return Ok(());
+        }
+        match key {
+            Key::Action(a) => self.action(&a)?,
+            Key::Mouse(x, y, b, r) => {
+                if y == 0 && b == 0 && !r {
+                    let mut end = 0;
+                    for (i, s) in self.sessions.iter().enumerate() {
+                        end += s.tab(i).width();
+                        if x < end {
+                            self.switch(i);
+                            return Ok(());
+                        }
+                    }
+                    self.menu("Menu")
+                } else if y > 0
+                    && let Ok(s) = self.current()
+                {
+                    s.panes.mouse(x, y - 1, b, r)
+                }
+            }
+            k => edit(&mut self.current()?.editor, k),
+        }
+        Ok(())
+    }
+}
+fn destructive(s: &str) -> bool {
+    ["delete", "remove", "reset", "clear"]
+        .iter()
+        .any(|a| s.to_lowercase().contains(a))
+}
+impl Session {
+    fn label(&self) -> String {
+        let mut s = self.profile.world.name.clone();
+        if let Some(c) = &self.profile.character {
+            s = format!("{}@{s}", c.name)
+        }
+        clean(&s)
+    }
+    fn tab(&self, i: usize) -> String {
+        format!(
+            " {} {}{} ",
+            i + 1,
+            self.label(),
+            if self.unread { " ●" } else { "" }
+        )
+    }
+}
+
+impl App {
+    pub(super) fn frame(&self) -> (Vec<String>, Option<(usize, usize)>) {
+        let (w, h) = (self.size.0 as usize, self.size.1 as usize);
+        if w < 12 || h < 6 {
+            return (vec![clip("Resize terminal", w); h], None);
+        }
+        let mut rows = vec![String::new(); h];
+        let mut cursor = None;
+        let accent = format!("\x1b[1;{}m", self.theme);
+        let mut left = w;
+        for (i, s) in self.sessions.iter().enumerate() {
+            let t = clip(&s.tab(i), left);
+            left -= t.width();
+            if i == self.active {
+                rows[0].push_str(&format!("{accent}\x1b[7m{t}\x1b[0m"))
+            } else {
+                rows[0].push_str(&t)
+            }
+        }
+        rows[0].push_str(&format!(
+            "{}{}\x1b[0m",
+            accent,
+            clip(" mushr  •  F2 Menu ", left)
+        ));
+        let mut status = String::new();
+        if let Some(o) = &self.overlay {
+            rows[1] = format!("{accent}{}\x1b[0m", clip(&format!("  {}", o.title), w));
+            let n = h - 5;
+            let start = o.offset(n);
+            for (i, (label, _)) in o.filtered().iter().enumerate().skip(start).take(n) {
+                let selected = i == o.index;
+                let text = clip(
+                    &format!(" {} {}", if selected { "›" } else { " " }, label),
+                    w,
+                );
+                rows[i - start + 2] = if selected {
+                    format!("\x1b[7m{text}\x1b[0m")
+                } else {
+                    text
+                };
+            }
+            if let Some(cmd) = o.form {
+                let mut y = 2;
+                for word in cmd[cmd.find('<').unwrap_or(0)..].split_whitespace() {
+                    if rows[y].width() + word.width() + 1 > w {
+                        y += 1;
+                        if y >= h - 3 {
+                            break;
+                        }
+                    }
+                    rows[y].push(' ');
+                    rows[y].push_str(&clip(word, w - 1))
+                }
+                let hint = match cmd.split_once('<').unwrap().0.trim() {
+                    "world add" => "home \"My World\" example.org 4201 tls",
+                    "world edit" => {
+                        "home login=prompts username-prompt=Name password-prompt=Password"
+                    }
+                    "character add" => "home hero Alice Alice auto=true",
+                    "quick" => "example.org:4201",
+                    "trigger add" => "pages regex \"pages you:\" move:Pages bell",
+                    "alias add" => "at attack $*",
+                    "pane split" => "v Pages",
+                    "bind" => "f12 history",
+                    "protocols" => "* on on",
+                    _ => "",
+                };
+                if !hint.is_empty() && y + 2 < h - 2 {
+                    rows[y + 2] = clip(&format!(" Example   {hint}"), w)
+                }
+                status = if o.mask() {
+                    "Password stored as plaintext • Enter to review".into()
+                } else {
+                    "Quote values containing spaces • Enter to apply".into()
+                };
+            } else {
+                status = if o.history {
+                    "Type to filter • Enter restores a command".into()
+                } else {
+                    "Tab  Next item     F1  Shortcuts     F2  Menu".into()
+                }
+            }
+            if o.history || o.form.is_some() {
+                let (line, col) = input_row(
+                    &o.edit,
+                    if o.history { "Find  " } else { "› " },
+                    o.mask(),
+                    w,
+                );
+                rows[h - 1] = line;
+                cursor = Some((col, h - 1))
+            } else {
+                rows[h - 1] = clip("  ↑ ↓  Navigate     Enter  Select     Esc  Back", w)
+            }
+        } else if let Some(s) = self.sessions.get(self.active) {
+            let partial = s.parser.partial();
+            let raw = plain(partial);
+            let visible = if s.redact(&raw) == raw { partial } else { &[] };
+            for (i, line) in s
+                .panes
+                .render(w, h - 3, visible)
+                .into_iter()
+                .take(h - 3)
+                .enumerate()
+            {
+                rows[i + 1] = line
+            }
+            if self.show_status {
+                status = format!(
+                    " {}  │  {}  │  {}  {}  {}",
+                    s.info,
+                    s.label(),
+                    if s.player.profile.world.logging.enabled {
+                        "Log on"
+                    } else {
+                        "Log off"
+                    },
+                    s.vitals,
+                    s.room
+                );
+                if let Some(error) = s.player.last_error() {
+                    status = format!("Log error • {error}")
+                }
+            }
+            let (line, col) = input_row(
+                &s.editor,
+                if s.sensitive() { "Hidden › " } else { "› " },
+                s.sensitive(),
+                w,
+            );
+            rows[h - 1] = line;
+            cursor = Some((col, h - 1))
+        } else {
+            rows[2] = clip(" Open the menu to connect to a world.", w)
+        }
+        if !self.notice.is_empty() {
+            status = self.notice.clone()
+        }
+        rows[h - 2] = format!("{accent}{}\x1b[0m", clip(&status, w));
+        (rows, cursor)
+    }
+}
+fn input_row(editor: &InputBuffer, prefix: &str, mask: bool, w: usize) -> (String, usize) {
+    let mut before = Vec::new();
+    let mut used = prefix.width();
+    let left = &editor.text()[..editor.cursor_byte()];
+    for g in left.graphemes(true).rev() {
+        let g = if mask { "*" } else { g };
+        if used + g.width() >= w {
+            break;
+        }
+        used += g.width();
+        before.push(g)
+    }
+    let tail = &editor.text()[editor.cursor_byte()..];
+    let suffix = if mask {
+        "*".repeat(tail.graphemes(true).count().min(w))
+    } else {
+        clip(tail, w - used)
+    };
+    before.reverse();
+    let before = before.concat();
+    (format!("{prefix}{before}{suffix}"), used)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mushr::config::ConfigPaths;
+    fn action(a: &str) -> Key {
+        Key::Action(a.to_owned())
+    }
+    #[test]
+    #[ignore = "requires loopback access"]
+    fn saved_character_session() {
+        let root = std::env::temp_dir().join(format!(
+            "mushr-app-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let store = ConfigStore::new(ConfigPaths::new(&root));
+        store.ensure_directories().unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (tx, rx) = mpsc::sync_channel(128);
+        let mut app = App {
+            pending: None,
+            controls: Controls::new(&store).unwrap(),
+            store,
+            sessions: vec![],
+            active: 0,
+            next_id: 0,
+            tx,
+            overlay: None,
+            notice: String::new(),
+            quit: false,
+            size: (90, 25),
+            theme: 36,
+            show_status: true,
+        };
+        app.menu("Worlds");
+        app.choose(Choice::Form(
+            "Add world",
+            "world add <id> <name> <host> <port> [plain|tls]",
+        ))
+        .unwrap();
+        app.key(Key::Paste(format!("test Local 127.0.0.1 {port} plain")))
+            .unwrap();
+        app.key(action("enter")).unwrap();
+        for c in [
+            "world edit test login=prompts logging=true commands=true persist=true",
+            "character add test alice Alice Alice auto=true",
+            "character password test alice mock_secret",
+        ] {
+            profiles::manage(&app.store, c).unwrap();
+        }
+        let server = thread::spawn(move || {
+            let (mut sock, _) = listener.accept().unwrap();
+            sock.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            for (prompt, expected) in [
+                ("Name: ", "Alice"),
+                ("Password: ", "mock_secret"),
+                ("Welcome\r\n", "attack goblin"),
+            ] {
+                for chunk in prompt.as_bytes().chunks(2) {
+                    sock.write_all(chunk).unwrap();
+                }
+                let mut line = vec![];
+                while !line.ends_with(b"\r\n") {
+                    let mut b = [0];
+                    sock.read_exact(&mut b).unwrap();
+                    line.push(b[0])
+                }
+                assert_eq!(String::from_utf8(line).unwrap(), format!("{expected}\r\n"));
+            }
+            sock.write_all(b"mock_secret\r\nDone\r\n").unwrap();
+        });
+        app.choose(Choice::Connect(1)).unwrap();
+        assert!(app.sessions.is_empty());
+        app.key(action("down")).unwrap();
+        app.key(action("enter")).unwrap();
+        app.menu("Menu");
+        let mut sent = false;
+        loop {
+            let event = rx.recv_timeout(Duration::from_secs(7)).unwrap();
+            let closed = matches!(event, Event::Closed(..));
+            app.event(event);
+            if !sent
+                && app
+                    .current()
+                    .unwrap()
+                    .panes
+                    .render(90, 20, &[])
+                    .join("")
+                    .contains("Welcome")
+            {
+                assert!(app.overlay.is_some());
+                app.key(action("esc")).unwrap();
+                app.current()
+                    .unwrap()
+                    .panes
+                    .command("alias add at attack $*")
+                    .unwrap();
+                app.key(Key::Paste("at goblin".into())).unwrap();
+                app.key(action("enter")).unwrap();
+                sent = true;
+            }
+            if closed {
+                break;
+            }
+        }
+        server.join().unwrap();
+        assert!(sent);
+        app.key(action("history")).unwrap();
+        app.key(Key::Text('g')).unwrap();
+        app.key(action("enter")).unwrap();
+        assert_eq!(app.current().unwrap().editor.text(), "at goblin");
+        for size in [(80, 24), (12, 6), (120, 45)] {
+            app.size = size;
+            let (rows, _) = app.frame();
+            assert_eq!(rows.len(), size.1 as usize);
+            assert!(!rows.join("").contains("mock_secret"))
+        }
+        drop(app);
+        for dir in ["logs", "history"] {
+            let mut all = String::new();
+            for entry in std::fs::read_dir(root.join(dir)).unwrap() {
+                all.push_str(&std::fs::read_to_string(entry.unwrap().path()).unwrap())
+            }
+            assert!(!all.contains("mock_secret"));
+            assert!(all.contains("goblin"), "{dir} missing command");
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
