@@ -103,6 +103,14 @@ impl Default for HistoryConfig {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub struct CharacterLogin {
+    pub mode: Option<LoginMode>,
+    pub template: Option<String>,
+    pub username_prompt: Option<String>,
+    pub password_prompt: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct CharacterProfile {
     pub id: String,
@@ -114,6 +122,8 @@ pub struct CharacterProfile {
     pub credential_key: Option<String>,
     #[serde(default)]
     pub auto_login: bool,
+    #[serde(default)]
+    pub login: CharacterLogin,
     /// Character-level overrides. `None` inherits the world setting.
     #[serde(default)]
     pub logging: Option<LoggingConfig>,
@@ -531,6 +541,7 @@ mod tests {
             username: "Nimvale".into(),
             credential_key: Some("ares/nimvale".into()),
             auto_login: true,
+            login: Default::default(),
             logging: None,
             history: None,
         });

@@ -59,6 +59,15 @@ pub struct Profile {
     pub character: Option<CharacterProfile>,
 }
 
+impl Profile {
+    pub fn login_mode(&self) -> &SavedLoginMode {
+        match self.character.as_ref() {
+            Some(c) if c.auto_login => c.login.mode.as_ref().unwrap_or(&self.world.login_mode),
+            _ => &SavedLoginMode::Manual,
+        }
+    }
+}
+
 /// List manual world entries and one additional entry for every saved character.
 pub fn list(store: &ConfigStore) -> Vec<(String, Profile)> {
     let Ok(worlds) = store.load_worlds() else {
@@ -237,7 +246,7 @@ pub fn manage(store: &ConfigStore, command: &str) -> Result<String, String> {
     }
     match words[0].as_str() {
         "world" => manage_world(store, &words[1..]),
-        "character" | "char" => manage_character(store, &words[1..]),
+        "character" | "char" => manage_character(store, &words[1..], None),
         "settings" => manage_settings(store, &words[1..]),
         "help" => {
             Ok("world list|add|edit|delete; character list|add|edit|delete; settings show".into())
@@ -315,7 +324,71 @@ fn manage_world(store: &ConfigStore, args: &[String]) -> Result<String, String> 
     }
 }
 
-fn manage_character(store: &ConfigStore, args: &[String]) -> Result<String, String> {
+/// The masked field never enters the command parser or command history.
+pub fn save_character_with_password(
+    store: &ConfigStore,
+    command: &str,
+    password: &str,
+) -> Result<String, String> {
+    let mut words = parse_command(command).map_err(|e| e.to_string())?;
+    normalize(store, &mut words)?;
+    if words.first().map(String::as_str) != Some("character")
+        || !matches!(words.get(1).map(String::as_str), Some("add" | "edit"))
+    {
+        return Err("Expected a character form".into());
+    }
+    manage_character(store, &words[1..], Some(password))
+}
+
+fn save_character(
+    store: &ConfigStore,
+    catalog: &mut WorldCatalog,
+    mut world: WorldProfile,
+    id: &str,
+    password: Option<&str>,
+) -> Result<(), String> {
+    let Some(password) = password else {
+        catalog.replace(world).map_err(catalog_error)?;
+        return save_catalog(store, catalog);
+    };
+    if password.is_empty() || password.contains(['\r', '\n']) {
+        return Err("Enter a nonempty, single-line password".into());
+    }
+    let character = world
+        .characters
+        .iter_mut()
+        .find(|c| c.id == id)
+        .ok_or("Character unavailable")?;
+    let key = character
+        .credential_key
+        .get_or_insert_with(|| format!("{}/{id}", world.id))
+        .clone();
+    catalog.replace(world).map_err(catalog_error)?;
+    let previous = store.load_credentials().map_err(|e| e.to_string())?;
+    let mut updated = previous.clone();
+    updated.credentials.insert(
+        key,
+        Credential {
+            password: password.into(),
+        },
+    );
+    store
+        .save_credentials(&updated)
+        .map_err(|e| e.to_string())?;
+    if let Err(error) = save_catalog(store, catalog) {
+        store
+            .save_credentials(&previous)
+            .map_err(|e| format!("{error}. Could not restore credentials: {e}"))?;
+        return Err(error);
+    }
+    Ok(())
+}
+
+fn manage_character(
+    store: &ConfigStore,
+    args: &[String],
+    password: Option<&str>,
+) -> Result<String, String> {
     let Some(action) = args.first().map(String::as_str) else {
         return Err("character requires list, add, edit, or delete".into());
     };
@@ -360,18 +433,18 @@ fn manage_character(store: &ConfigStore, args: &[String]) -> Result<String, Stri
                 username: args[4].clone(),
                 credential_key: None,
                 auto_login: false,
+                login: Default::default(),
                 logging: None,
                 history: None,
             };
             apply_character_fields(&mut character, &args[5..])?;
             let mut world = existing;
             world.characters.push(character.clone());
-            catalog.replace(world).map_err(catalog_error)?;
-            save_catalog(store, &catalog)?;
+            save_character(store, &mut catalog, world, &character.id, password)?;
             Ok(format!("character added: {}/{}", world_id, character.id))
         }
         "edit" => {
-            if args.len() < 4 {
+            if args.len() < 3 || (args.len() == 3 && password.is_none()) {
                 return Err("usage: character edit <world> <character> field=value ...".into());
             }
             let world_id = &args[1];
@@ -386,8 +459,7 @@ fn manage_character(store: &ConfigStore, args: &[String]) -> Result<String, Stri
                 return Err(format!("character not found: {}/{}", world_id, args[2]));
             };
             apply_character_fields(character, &args[3..])?;
-            catalog.replace(world).map_err(catalog_error)?;
-            save_catalog(store, &catalog)?;
+            save_character(store, &mut catalog, world, &args[2], password)?;
             Ok(format!("character updated: {}/{}", world_id, args[2]))
         }
         "password" => {
@@ -396,35 +468,11 @@ fn manage_character(store: &ConfigStore, args: &[String]) -> Result<String, Stri
             }
             let world_id = &args[1];
             let character_id = &args[2];
-            let Some(mut world) = catalog.get(world_id).cloned() else {
-                return Err(format!("world not found: {world_id}"));
-            };
-            let Some(character) = world
-                .characters
-                .iter_mut()
-                .find(|character| character.id == character_id.as_str())
-            else {
-                return Err(format!("character not found: {world_id}/{character_id}"));
-            };
-            let key = character
-                .credential_key
-                .clone()
-                .unwrap_or_else(|| format!("{world_id}/{character_id}"));
-            character.credential_key = Some(key.clone());
-            catalog.replace(world).map_err(catalog_error)?;
-            save_catalog(store, &catalog)?;
-            let mut credentials = store
-                .load_credentials()
-                .map_err(|error| error.to_string())?;
-            credentials.credentials.insert(
-                key,
-                Credential {
-                    password: args[3].clone(),
-                },
-            );
-            store
-                .save_credentials(&credentials)
-                .map_err(|error| error.to_string())?;
+            let world = catalog
+                .get(world_id)
+                .cloned()
+                .ok_or_else(|| format!("world not found: {world_id}"))?;
+            save_character(store, &mut catalog, world, character_id, Some(&args[3]))?;
             Ok(format!("password saved for {world_id}/{character_id}"))
         }
         "delete" => {
@@ -607,6 +655,15 @@ fn manage_settings(store: &ConfigStore, args: &[String]) -> Result<String, Strin
     }
 }
 
+fn parse_login_mode(value: &str) -> Result<SavedLoginMode, String> {
+    match value {
+        "manual" => Ok(SavedLoginMode::Manual),
+        "template" => Ok(SavedLoginMode::Template),
+        "prompts" => Ok(SavedLoginMode::Prompts),
+        _ => Err("login must be manual, template, or prompts".into()),
+    }
+}
+
 fn apply_world_fields(mut world: WorldProfile, fields: &[String]) -> Result<WorldProfile, String> {
     for field in fields {
         let (key, value) = field
@@ -617,14 +674,7 @@ fn apply_world_fields(mut world: WorldProfile, fields: &[String]) -> Result<Worl
             "host" => world.host = value.to_owned(),
             "port" => world.port = parse_port(value)?,
             "security" => world.security = parse_security(value)?,
-            "login" => {
-                world.login_mode = match value {
-                    "manual" => SavedLoginMode::Manual,
-                    "template" => SavedLoginMode::Template,
-                    "prompts" => SavedLoginMode::Prompts,
-                    _ => return Err("login must be manual, template, or prompts".into()),
-                }
-            }
+            "login" => world.login_mode = parse_login_mode(value)?,
             "template" => world.connect_template = (!value.is_empty()).then(|| value.to_owned()),
             "username-prompt" => world.username_prompt = value.to_owned(),
             "password-prompt" => world.password_prompt = value.to_owned(),
@@ -682,6 +732,19 @@ fn apply_character_fields(
         match key {
             "name" => character.name = value.to_owned(),
             "username" => character.username = value.to_owned(),
+            "login" => {
+                character.login.mode = match value {
+                    "" | "inherit" => None,
+                    _ => Some(parse_login_mode(value)?),
+                }
+            }
+            "template" => character.login.template = (!value.is_empty()).then(|| value.to_owned()),
+            "username-prompt" => {
+                character.login.username_prompt = (!value.is_empty()).then(|| value.to_owned())
+            }
+            "password-prompt" => {
+                character.login.password_prompt = (!value.is_empty()).then(|| value.to_owned())
+            }
             "auto" | "auto-login" => character.auto_login = parse_bool(value)?,
             "credential" => {
                 character.credential_key = (!value.is_empty()).then(|| value.to_owned())
@@ -764,46 +827,42 @@ impl Player {
             .load_credentials()
             .map_err(|error| error.to_string())?;
         let credential_key = character.and_then(|character| character.credential_key.as_deref());
-        let password = credential_key
-            .and_then(|key| credentials.credentials.get(key))
-            .map(|credential| credential.password.clone())
-            .unwrap_or_default();
-        let auto_login = character.is_some_and(|character| character.auto_login);
-        if auto_login && credential_key.is_none() {
-            return Err("auto-login character has no credential key".into());
-        }
-        if auto_login
-            && credential_key.is_some()
-            && !credentials
-                .credentials
-                .contains_key(credential_key.unwrap())
-        {
-            return Err("auto-login credential is missing".into());
-        }
-        let username = character
-            .map(|character| character.username.clone())
-            .unwrap_or_default();
-        let mut config = if !auto_login {
-            LoginConfig::manual()
-        } else {
-            match &profile.world.login_mode {
+        let credential = credential_key.and_then(|key| credentials.credentials.get(key));
+        let password = credential.map(|c| c.password.clone()).unwrap_or_default();
+        let world = &profile.world;
+        let mut config = if let Some(c) = character.filter(|c| c.auto_login) {
+            let mode = profile.login_mode();
+            if !matches!(mode, SavedLoginMode::Manual) && credential.is_none() {
+                return Err(
+                    "Missing password. Use Set character password before auto-login".into(),
+                );
+            }
+            match mode {
                 SavedLoginMode::Manual => LoginConfig::manual(),
                 SavedLoginMode::Template => LoginConfig::template(
-                    username,
-                    password.clone(),
-                    profile
-                        .world
-                        .connect_template
-                        .clone()
-                        .unwrap_or_else(|| "connect {name} {password}".to_owned()),
+                    &c.username,
+                    &password,
+                    c.login
+                        .template
+                        .as_deref()
+                        .or(world.connect_template.as_deref())
+                        .unwrap_or("connect {name} {password}"),
                 ),
                 SavedLoginMode::Prompts => LoginConfig::prompts(
-                    username,
-                    password.clone(),
-                    profile.world.username_prompt.clone(),
-                    profile.world.password_prompt.clone(),
+                    &c.username,
+                    &password,
+                    c.login
+                        .username_prompt
+                        .as_ref()
+                        .unwrap_or(&world.username_prompt),
+                    c.login
+                        .password_prompt
+                        .as_ref()
+                        .unwrap_or(&world.password_prompt),
                 ),
             }
+        } else {
+            LoginConfig::manual()
         };
         config.password = password.clone();
         let login = LoginMachine::new(config)
@@ -1123,6 +1182,43 @@ mod tests {
     }
 
     #[test]
+    fn character_login_overrides_inherit_without_changing_world() {
+        let store = store("character-login");
+        let player = || Player::new(&store, &list(&store)[1].1).unwrap();
+        manage(&store, "world add Home localhost 4201").unwrap();
+        manage(
+            &store,
+            "character add Home Hero Alice auto=true login=template",
+        )
+        .unwrap();
+        assert!(Player::new(&store, &list(&store)[1].1).is_err());
+        manage(&store, "character password Home Hero mock_secret").unwrap();
+        assert_eq!(player().connected(), ["connect Alice mock_secret\r\n"]);
+        manage(
+            &store,
+            r#"character edit Home Hero "template=login {name} {password}""#,
+        )
+        .unwrap();
+        assert_eq!(player().connected(), ["login Alice mock_secret\r\n"]);
+        manage(&store, "character edit Home Hero login=inherit template=").unwrap();
+        assert!(player().connected().is_empty());
+        manage(&store, "world edit Home login=prompts password-prompt=Code").unwrap();
+        manage(&store, "character edit Home Hero username-prompt=Account").unwrap();
+        let mut p = player();
+        assert!(p.connected().is_empty());
+        assert!(p.receive("Name:").is_empty());
+        assert_eq!(p.receive("Account:"), ["Alice\r\n"]);
+        assert_eq!(p.receive("Code:"), ["mock_secret\r\n"]);
+        manage(&store, "character edit Home Hero auto=false login=template").unwrap();
+        assert!(player().connected().is_empty());
+        assert_eq!(
+            store.load_worlds().unwrap()[0].login_mode,
+            SavedLoginMode::Prompts
+        );
+        let _ = fs::remove_dir_all(store.paths.root);
+    }
+
+    #[test]
     fn prompt_player_keeps_secrets_out_of_history() {
         let store = store("player");
         let mut world = WorldProfile::new("ares", "Ares", "mud.example", 4201);
@@ -1137,6 +1233,7 @@ mod tests {
             username: "Nimvale".into(),
             credential_key: Some("ares/hero".into()),
             auto_login: true,
+            login: Default::default(),
             logging: None,
             history: None,
         });
@@ -1157,6 +1254,7 @@ mod tests {
                 username: "Nimvale".into(),
                 credential_key: Some("ares/hero".into()),
                 auto_login: true,
+                login: Default::default(),
                 logging: None,
                 history: None,
             }),

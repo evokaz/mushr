@@ -311,6 +311,12 @@ impl Controls {
             .map(String::as_str)
     }
 
+    pub fn key_for_action(&self, action: &str) -> Option<&str> {
+        self.bindings
+            .iter()
+            .find(|(_, value)| *value == action)
+            .map(|(key, _)| key.as_str())
+    }
     pub fn bindings(&self) -> Vec<String> {
         self.bindings
             .iter()

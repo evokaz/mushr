@@ -239,6 +239,7 @@ mod tests {
             username: String::new(),
             credential_key: None,
             auto_login: true,
+            login: Default::default(),
             logging: None,
             history: None,
         });

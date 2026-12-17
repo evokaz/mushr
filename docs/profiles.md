@@ -44,11 +44,18 @@ character password <world> <character> <password>
 character delete <world> <character>
 ```
 
-The password form masks its input. Saving stores the password as plaintext in
+Password fields start masked. With **Password** selected, press **F11** to show or hide the value. In **Edit character**, press **F11** with the field empty to preview the saved password. Typing starts a masked replacement. Leaving the field hides the password again. Saving stores the password as plaintext in
 `credentials.json`. Anyone with access to that file or its backups can read it.
-Enable automatic login with `auto=true` and select `login=prompts` or
-`login=template` for the world. The default template is
-`connect {name} {password}`. Plain TCP sends credentials without encryption.
+Plain TCP sends credentials without encryption.
+
+### Automatic character login
+
+1. In **Add character** or **Edit character**, enter a name. Leave **Username** blank to use that name at login, or enter a different server username.
+2. Use Left and Right to choose **Login method**. New characters default to **manual**. **inherit** uses the method shown in parentheses. **manual** sends nothing. Choose **template** for a single login command or **prompts** for separate username and password prompts.
+3. Leave the template and prompt fields blank to use the world's values. The default template is `connect {name} {password}`. Use placeholders here and keep the password out of the template.
+4. Enter the password in the masked **Password** field and confirm plaintext storage when you save. Leave it blank to keep an existing password or set one later with **Set character password**. Saving the password generates a credential key if needed. Custom keys remain available through `credential=` in slash commands. Open the saved character entry to log in.
+
+For example, `/character edit Home Hero auto=true login=template` selects template login for Hero alone. Character commands also accept `template=`, `username-prompt=` and `password-prompt=`. Clear an override with an empty value. Use `login=inherit` to follow the world's method again.
 
 ## Settings
 

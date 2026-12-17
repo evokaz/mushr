@@ -68,7 +68,7 @@ fn profile_actions_return_to_refreshed_worlds_dashboard() {
     let add_character = open_form(&mut app, "Add character");
     assert_eq!(app.overlay.as_ref().unwrap().title, "Select world");
     app.key(action("enter")).unwrap();
-    for value in ["Alice", "Alice", "", ""] {
+    for value in ["Alice", "", "", ""] {
         if !value.is_empty() {
             app.key(Key::Paste(value.into())).unwrap();
         }
@@ -77,13 +77,15 @@ fn profile_actions_return_to_refreshed_worlds_dashboard() {
     app.key(action("enter")).unwrap();
     assert_return(&app, add_character);
 
+    assert_eq!(
+        app.store.load_worlds().unwrap()[0].characters[0].username,
+        "Alice"
+    );
     let edit_character = open_form(&mut app, "Edit character");
     app.key(action("enter")).unwrap(); // Select world
     app.key(action("enter")).unwrap(); // Select character
     app.key(Key::Paste(" II".into())).unwrap();
-    for _ in 0..4 {
-        app.key(action("tab")).unwrap();
-    }
+    app.key(action("up")).unwrap();
     app.key(action("enter")).unwrap();
     assert_return(&app, edit_character);
     assert_eq!(
@@ -134,9 +136,8 @@ fn add_character_selects_saved_world_and_handles_empty_catalog() {
     app.key(Key::Paste("Alice".into())).unwrap();
     app.key(action("tab")).unwrap();
     app.key(Key::Paste("AliceLogin".into())).unwrap();
-    for _ in 0..3 {
-        app.key(action("tab")).unwrap();
-    }
+    app.key(action("up")).unwrap();
+    app.key(action("up")).unwrap();
     app.key(action("enter")).unwrap();
     let worlds = app.store.load_worlds().unwrap();
     assert!(
@@ -195,5 +196,46 @@ fn unchanged_edits_and_results_return_to_their_origin() {
     assert_eq!(menu.items[menu.index].0, "Show settings");
     app.key(action("esc")).unwrap();
     assert!(app.overlay.is_none());
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn character_login_selector_shows_only_relevant_fields() {
+    let (mut app, _rx, root) = test_app();
+    profiles::manage(&app.store, "world add Home localhost 4201 login=template").unwrap();
+    app.menu("Worlds");
+    open_form(&mut app, "Add character");
+    app.key(action("enter")).unwrap();
+    app.key(Key::Paste("Hero".into())).unwrap();
+    app.key(action("tab")).unwrap();
+    app.key(action("tab")).unwrap();
+    app.key(action("tab")).unwrap();
+    let screen = app.frame().0.join("\n");
+    assert!(screen.contains("‹ manual ›"));
+    assert!(!screen.contains("Template") && !screen.contains("Username prompt"));
+    app.key(action("right")).unwrap();
+    assert!(app.frame().0.join("\n").contains("inherit (template)"));
+    app.key(action("right")).unwrap();
+    let screen = app.frame().0.join("\n");
+    assert!(screen.contains("Template") && !screen.contains("Username prompt"));
+    app.key(action("right")).unwrap();
+    let screen = app.frame().0.join("\n");
+    assert!(
+        !screen.contains("Template")
+            && screen.contains("Username prompt")
+            && screen.contains("Password prompt")
+    );
+    app.key(action("tab")).unwrap();
+    app.key(Key::Paste("Account:".into())).unwrap();
+    app.key(action("tab")).unwrap();
+    app.key(Key::Paste("Code:".into())).unwrap();
+    app.key(action("tab")).unwrap();
+    app.key(action("enter")).unwrap();
+    let worlds = app.store.load_worlds().unwrap();
+    let c = &worlds[0].characters[0];
+    assert!(c.auto_login);
+    assert_eq!(c.login.mode, Some(mushr::config::LoginMode::Prompts));
+    assert_eq!(c.login.username_prompt.as_deref(), Some("Account:"));
+    assert_eq!(c.login.password_prompt.as_deref(), Some("Code:"));
     std::fs::remove_dir_all(root).unwrap();
 }

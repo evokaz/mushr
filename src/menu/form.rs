@@ -1,4 +1,5 @@
 use super::*;
+use mushr::config::LoginMode;
 #[path = "pane_edit.rs"]
 mod pane_edit;
 #[path = "profile_edit.rs"]
@@ -6,12 +7,22 @@ mod profile_edit;
 #[path = "settings_edit.rs"]
 mod settings_edit;
 
+enum PasswordView {
+    Hidden,
+    Visible,
+    // Read-only preview, kept separate from the replacement field.
+    Saved(InputBuffer),
+}
+
 pub(super) struct Form {
+    password_view: PasswordView,
     template: &'static str,
     fields: Vec<(&'static str, InputBuffer)>,
     focus: usize,
     profile: Option<profile_edit::ProfileEdit>,
     character_world: Option<String>,
+    inherited_login: Option<LoginMode>,
+    show_overrides: bool,
     settings: Option<settings_edit::SettingsEdit>,
     loaded_target: Option<String>,
 }
@@ -19,6 +30,7 @@ pub(super) struct Form {
 impl Form {
     pub(super) fn new(template: &'static str) -> Self {
         Self {
+            password_view: PasswordView::Hidden,
             template,
             fields: fields::labels(template)
                 .into_iter()
@@ -27,15 +39,20 @@ impl Form {
             focus: 0,
             profile: None,
             character_world: None,
+            inherited_login: None,
+            show_overrides: false,
             settings: None,
             loaded_target: None,
         }
     }
 
-    pub(super) fn for_character_add(template: &'static str, world_id: &str) -> Self {
+    pub(super) fn for_character_add(template: &'static str, world: &WorldProfile) -> Self {
         let mut form = Self::new(template);
         form.fields.remove(0);
-        form.character_world = Some(world_id.into());
+        form.character_world = Some(world.id.clone());
+        form.inherited_login = Some(world.login_mode.clone());
+        form.fields[4].1.set_text("manual");
+        form.fields.push(("Password", InputBuffer::new()));
         form
     }
 
@@ -95,9 +112,59 @@ impl Form {
         Ok(())
     }
 
-    pub(super) fn hint(&self) -> &'static str {
+    fn password_focused(&self) -> bool {
+        self.visible_fields()
+            .get(self.focus)
+            .is_some_and(|&i| self.fields[i].0 == "Password")
+    }
+
+    pub(super) fn mask_password(&mut self) {
+        self.password_view = PasswordView::Hidden;
+    }
+
+    fn toggle_password(&mut self, store: &ConfigStore) -> Result<()> {
+        if !matches!(self.password_view, PasswordView::Hidden) {
+            self.mask_password();
+        } else if self.template.starts_with("character edit ")
+            && self.fields.last().unwrap().1.text().is_empty()
+            && !self.fields[3].1.text().is_empty()
+        {
+            let credentials = store.load_credentials().map_err(|e| e.to_string())?;
+            let saved = credentials
+                .credentials
+                .get(self.fields[3].1.text())
+                .ok_or("No saved password")?;
+            let mut preview = InputBuffer::new();
+            preview.set_text(clean(&saved.password));
+            self.password_view = PasswordView::Saved(preview);
+        } else {
+            self.password_view = PasswordView::Visible;
+        }
+        Ok(())
+    }
+
+    pub(super) fn hint(&self, controls: &Controls) -> String {
+        if self.password_focused() {
+            let Some(key) = controls.key_for_action("hide") else {
+                return " Bind a shortcut to hide to toggle password visibility".into();
+            };
+            let hint = match self.password_view {
+                PasswordView::Hidden => "Show password",
+                PasswordView::Visible => "Hide password",
+                PasswordView::Saved(_) => "Hide saved password    Type to replace",
+            };
+            return format!(" {}  {hint}", key.to_uppercase());
+        }
+        self.default_hint().into()
+    }
+
+    fn default_hint(&self) -> &'static str {
         if self.template.starts_with("character password ") {
             " Password stored as plaintext"
+        } else if self.template.starts_with("character add ")
+            || self.template.starts_with("character edit ")
+        {
+            " Blank username uses Name. Blank password keeps the saved password."
         } else if self.profile.is_some() {
             " ← → Cycle choices    Confirm saves changed fields only"
         } else if self.settings.as_ref().is_some_and(|s| s.inherited) {
@@ -107,14 +174,44 @@ impl Form {
         }
     }
 
+    // Keep the command fields intact while navigating only the visible rows.
+    fn visible_fields(&self) -> Vec<usize> {
+        if self.inherited_login.is_none() {
+            return (0..self.fields.len()).collect();
+        }
+        let mut rows = vec![0, 1, 8, 4];
+        match self.fields[4].1.text() {
+            "template" => rows.push(5),
+            "prompts" => rows.extend([6, 7]),
+            "inherit" if self.show_overrides => match self.inherited_login {
+                Some(LoginMode::Template) => rows.push(5),
+                Some(LoginMode::Prompts) => rows.extend([6, 7]),
+                _ => {}
+            },
+            _ => {}
+        }
+        rows
+    }
+
+    // Recompute on mode changes only, so clearing a field keeps the cursor in place.
+    fn update_overrides(&mut self) {
+        self.show_overrides = match self.inherited_login {
+            Some(LoginMode::Template) => !self.fields[5].1.text().is_empty(),
+            Some(LoginMode::Prompts) => self.fields[6..8].iter().any(|(_, e)| !e.text().is_empty()),
+            _ => false,
+        };
+    }
+
     fn start(&self, height: usize) -> usize {
         (self.focus + 1).saturating_sub(height - 4)
     }
 
     fn cycle(&mut self, store: &ConfigStore, panes: Option<&Panes>, forward: bool) -> Result<bool> {
-        let Some(&(label, ref editor)) = self.fields.get(self.focus) else {
+        let Some(&index) = self.visible_fields().get(self.focus) else {
             return Ok(false);
         };
+        let (label, editor) = &self.fields[index];
+        let label = *label;
         let mut current = editor.text();
         let mut options = Vec::new();
         if let Some(fixed) = fields::choices(self.template, label) {
@@ -163,24 +260,33 @@ impl Form {
             return Err(format!("No saved {}s", label.to_lowercase()));
         }
         let n = options.len();
-        let index = match options.iter().position(|v| v.eq_ignore_ascii_case(current)) {
+        let choice = match options.iter().position(|v| v.eq_ignore_ascii_case(current)) {
             Some(i) if forward => (i + 1) % n,
             Some(i) => (i + n - 1) % n,
             None if forward => 0,
             None => n - 1,
         };
-        if current != options[index]
+        if current != options[choice]
             && label == "World"
             && self.fields.get(1).is_some_and(|f| f.0 == "Character")
         {
             self.fields[1].1.clear();
         }
-        self.fields[self.focus].1.set_text(&options[index]);
+        self.fields[index].1.set_text(&options[choice]);
+        if label == "Login method?" {
+            self.update_overrides();
+            self.fields[2].1.set_text(if options[choice] == "manual" {
+                "false"
+            } else {
+                "true"
+            });
+        }
         Ok(true)
     }
 
     fn key(&mut self, key: Key, height: usize) -> bool {
-        let button = self.fields.len();
+        let visible = self.visible_fields();
+        let button = visible.len();
         match key {
             Key::Action(a) if a == "enter" && self.focus == button => return true,
             Key::Action(a) if matches!(a.as_str(), "enter" | "tab" | "down") => {
@@ -197,7 +303,12 @@ impl Form {
                     return true;
                 }
             }
-            _ if self.focus < button => edit(&mut self.fields[self.focus].1, key),
+            _ if self.focus < button => {
+                let field = &mut self.fields[visible[self.focus]];
+                if field.0 != "Login method?" {
+                    edit(&mut field.1, key);
+                }
+            }
             _ => {}
         }
         false
@@ -207,22 +318,23 @@ impl Form {
         let height = rows.len();
         let start = self.start(height);
         let mut cursor = None;
-        let label_width = self
-            .fields
+        let visible = self.visible_fields();
+        let label_width = visible
             .iter()
-            .map(|(label, _)| label.width())
+            .map(|&i| self.fields[i].0.width())
             .max()
             .unwrap_or(0)
             .min(width / 2);
         for (y, row) in rows.iter_mut().enumerate().take(height - 2).skip(2) {
             let i = start + y - 2;
             let selected = i == self.focus;
-            if let Some((label, editor)) = self.fields.get(i) {
+            if let Some(&index) = visible.get(i) {
+                let (label, editor) = &self.fields[index];
                 let prefix = format!(
                     "{} {} │ ",
                     if selected { "›" } else { " " },
                     padded(
-                        if self.profile.is_some() {
+                        if self.profile.is_some() || self.character_world.is_some() {
                             label.trim_end_matches('?')
                         } else {
                             label
@@ -230,11 +342,22 @@ impl Form {
                         label_width
                     )
                 );
-                let mask =
-                    self.template.starts_with("character password ") && i + 1 == self.fields.len();
+                let mask = *label == "Password"
+                    && (!selected || matches!(self.password_view, PasswordView::Hidden));
+                let editor = match &self.password_view {
+                    PasswordView::Saved(preview) if selected && *label == "Password" => preview,
+                    _ => editor,
+                };
                 let (mut line, col) = input_row(editor, &prefix, mask, width);
                 if let Some(options) = fields::choices(self.template, label) {
-                    let text = if self.profile.is_none()
+                    let text = if *label == "Login method?" && editor.text() == "inherit" {
+                        match self.inherited_login {
+                            Some(LoginMode::Manual) => "inherit (manual)",
+                            Some(LoginMode::Template) => "inherit (template)",
+                            Some(LoginMode::Prompts) => "inherit (prompts)",
+                            None => "inherit",
+                        }
+                    } else if self.profile.is_none()
                         && editor.text().is_empty()
                         && options == ["plain", "tls"]
                     {
@@ -273,10 +396,34 @@ impl Form {
 }
 
 impl App {
+    pub(super) fn save_character_form(&mut self, command: &str) -> Result<()> {
+        let password = self
+            .overlay
+            .as_ref()
+            .and_then(|o| o.back.as_ref())
+            .and_then(|o| o.fields.as_ref())
+            .and_then(|f| f.fields.last())
+            .filter(|(label, _)| *label == "Password")
+            .ok_or("Missing password field")?
+            .1
+            .text();
+        self.notice = profiles::save_character_with_password(&self.store, command, password)?;
+        self.finish_form();
+        Ok(())
+    }
+
     pub(super) fn form_key(&mut self, key: Key, height: usize) -> Result<()> {
         let panes = self.sessions.get(self.active).map(|s| &s.panes);
         let o = self.overlay.as_mut().unwrap();
         let form = o.fields.as_mut().unwrap();
+        if matches!(&key, Key::Action(a) if a == "hide") && form.password_focused() {
+            return form.toggle_password(&self.store);
+        }
+        if matches!(form.password_view, PasswordView::Saved(_))
+            && matches!(key, Key::Text(_) | Key::Paste(_))
+        {
+            form.mask_password();
+        }
         if let Key::Action(a) = &key
             && matches!(a.as_str(), "left" | "right")
             && form.cycle(&self.store, panes, a == "right")?
@@ -288,6 +435,9 @@ impl App {
         }
         let from = form.focus;
         let submit = form.key(key, height);
+        if submit || from != form.focus {
+            form.mask_password();
+        }
         if from == 0
             && (submit || form.focus != 0)
             && let Err(error) = form.load_target(&self.store, panes, &self.controls)
@@ -298,18 +448,28 @@ impl App {
         if !submit {
             return Ok(());
         }
-        let values = form
+        let mut values = form
             .fields
             .iter()
             .map(|(_, editor)| editor.text())
             .collect::<Vec<_>>();
+        let save_password =
+            form.inherited_login.is_some() && values.pop().is_some_and(|p| !p.is_empty());
+        if form.inherited_login.is_some() && values[1].is_empty() {
+            values[1] = values[0];
+        }
         let template = form.template;
         let command = if let Some(world) = &form.character_world {
             let mut args = vec![world.as_str()];
             args.extend(values);
             fields::command(template, &args)?
         } else if let Some(profile) = &form.profile {
-            profile.command(&values)?
+            let changes = profile.command(&values)?;
+            if save_password && changes.is_empty() {
+                profile.prefix.clone()
+            } else {
+                changes
+            }
         } else if form.settings.is_some() {
             form.settings_command(&values)?
         } else {
@@ -318,6 +478,16 @@ impl App {
         if command.is_empty() {
             self.finish_form();
             self.notice = "No changes".into();
+            return Ok(());
+        }
+        if save_password {
+            self.overlay(
+                "Save plaintext password on disk?",
+                vec![
+                    ("Cancel".into(), Choice::Back),
+                    ("Confirm".into(), Choice::SaveCharacter(command)),
+                ],
+            );
             return Ok(());
         }
         let run = Choice::Run(template, command);

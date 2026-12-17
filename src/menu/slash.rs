@@ -463,7 +463,7 @@ impl App {
                 self.choose(Choice::Form(label, template))?;
             }
             "character password" => {
-                self.slash_form(label, template);
+                self.choose(Choice::Form(label, template))?;
                 if !args.is_empty() {
                     self.notice =
                         "Inline arguments discarded. Enter details in the masked form.".into()

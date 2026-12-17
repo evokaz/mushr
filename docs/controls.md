@@ -7,7 +7,7 @@ Press F1 to see current bindings. Open F2 → Settings to bind, unbind or reset 
 | F1, F2, F3 | Help, menu, worlds |
 | F4, F5, F6 | Input history, live/history split, next pane |
 | F7, F8, F9 | Previous connection, next connection, quick connect |
-| F10, F11 | Quit with confirmation, hide the next command |
+| F10, F11 | Quit with confirmation, hide the next command or toggle visibility in a password field |
 | Alt+1 through Alt+9 | Switch connections |
 | Up, Down | Recall previous or newer commands |
 | Left, Right, Home, End | Move within input |
@@ -42,7 +42,7 @@ Tab also completes arguments from your saved profiles and the active connection.
 | Customize | `/theme green`, `/status`, `/input height 3`, `/bind alt-m menu`, `/mouse off` |
 | Open menus or exit | `/menu`, `/worlds`, `/settings`, `/help` (shortcuts), `/quit` |
 
-Command names ignore case. Arguments retain their case and need quotes around values containing spaces. Leave arguments out to open the corresponding form. For example, `/pane split` prompts for the direction and optional name. A complete slash command such as `/world delete Town` or `/quit` runs immediately. Without a target, `/world delete` and `/character delete` open a picker and ask for confirmation. Use `/world edit Town` to open a prefilled form or `/world edit` to pick a world first. Menu actions and F10 keep their confirmations. With automatic login enabled, `/connect` and `/reconnect` can send credentials over plain TCP without warning. Use `/character password` to open the masked form. Enter saves the password as plaintext on disk. Any inline arguments to this command are discarded.
+Command names ignore case. Arguments retain their case and need quotes around values containing spaces. Leave arguments out to open the corresponding form. For example, `/pane split` prompts for the direction and optional name. A complete slash command such as `/world delete Town` or `/quit` runs immediately. Without a target, `/world delete` and `/character delete` open a picker and ask for confirmation. Use `/world edit Town` to open a prefilled form or `/world edit` to pick a world first. Menu actions and F10 keep their confirmations. With automatic login enabled, `/connect` and `/reconnect` can send credentials over plain TCP without warning. Use `/character password` to open the masked form. Press F11 in the password field to show or hide your entry. Confirming saves it as plaintext on disk. Any inline arguments to this command are discarded.
 
 In normal input, only a slash in the first position starts a local command. Unknown commands stay in the editor for correction. Use `//who` to send literal `/who` without alias expansion. Hidden input (F11, `/hide`, or a password prompt) sends the entire line unchanged, including any leading slashes.
 

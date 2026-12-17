@@ -14,6 +14,7 @@ enum Choice {
     ProfileWorld(&'static str, &'static str, String),
     ProfileCharacter(&'static str, &'static str, String, String),
     Run(&'static str, String),
+    SaveCharacter(String),
     Recall(String),
     Confirm(Box<Choice>),
     Quit,
@@ -87,6 +88,9 @@ impl Overlay {
 }
 impl App {
     fn overlay(&mut self, title: &str, items: Items) {
+        if let Some(form) = self.overlay.as_mut().and_then(|o| o.fields.as_mut()) {
+            form.mask_password();
+        }
         self.overlay = Some(Overlay {
             title: title.into(),
             menu_name: None,
@@ -281,7 +285,7 @@ impl App {
                 } else if label == "Add character" {
                     self.overlay(&format!("{label} • {}", world.name), vec![]);
                     self.overlay.as_mut().unwrap().fields =
-                        Some(form::Form::for_character_add(cmd, &world.id));
+                        Some(form::Form::for_character_add(cmd, world));
                 } else {
                     self.profile_form(label, cmd, world, None)?;
                 }
@@ -346,6 +350,7 @@ impl App {
                 self.overlay(label, vec![]);
                 self.overlay.as_mut().unwrap().fields = Some(fields);
             }
+            SaveCharacter(command) => self.save_character_form(&command)?,
             Run(group, cmd) => {
                 let msg = if let Some(address) = cmd.strip_prefix("quick ") {
                     self.quick(address.trim())?;
@@ -477,7 +482,7 @@ impl App {
     fn request_open(&mut self, p: Profile, confirm: bool) -> Result<()> {
         if confirm
             && p.world.security == Security::Plain
-            && p.character.as_ref().is_some_and(|c| c.auto_login)
+            && !matches!(p.login_mode(), mushr::config::LoginMode::Manual)
         {
             self.overlay(
                 "Plain TCP exposes your password",
@@ -1155,7 +1160,7 @@ impl App {
             } else if let Some(form) = &o.fields {
                 rows[1] = format!("{accent}{}\x1b[0m", clip(&format!("  {}", o.title), w));
                 cursor = form.draw(&mut rows, w);
-                status = form.hint().into();
+                status = form.hint(&self.controls);
             } else if o.dashboard {
                 self.draw_dashboard(o, &mut rows, &accent);
                 status = format!(" {}  ·  {} actions", o.title, o.items.len());
@@ -1465,6 +1470,103 @@ mod tests {
     }
 
     #[test]
+    fn f11_previews_saved_password_without_submitting_it() {
+        let (mut app, _rx, root) = test_app();
+        for cmd in [
+            "world add Home localhost 4201",
+            "character add Home Hero Hero",
+            "character password Home Hero saved_secret",
+        ] {
+            profiles::manage(&app.store, cmd).unwrap();
+        }
+        submit(&mut app, "/character edit Home Hero").unwrap();
+        let press = |app: &mut App, bytes: &[u8]| {
+            let keys = app.controls.feed(bytes, false);
+            app.keys(keys);
+        };
+        press(&mut app, b"\t\t");
+        let screen = app.frame().0.join("\n");
+        assert!(screen.contains("F11  Show password") && !screen.contains("saved_secret"));
+        press(&mut app, b"\x1b[23~");
+        assert!(app.frame().0.join("\n").contains("saved_secret"));
+        press(&mut app, b"\x03\r");
+        assert!(!app.frame().0.join("\n").contains("saved_secret"));
+        press(&mut app, b"\x1b[23~\t\t\r");
+        assert_eq!(app.notice, "No changes");
+        assert_eq!(
+            app.store.load_credentials().unwrap().credentials["home/hero"].password,
+            "saved_secret"
+        );
+        submit(&mut app, "/character password").unwrap();
+        press(&mut app, b"\t\tnew_secret");
+        assert!(!app.frame().0.join("\n").contains("new_secret"));
+        press(&mut app, b"\x1b[23~");
+        assert!(app.frame().0.join("\n").contains("new_secret"));
+        press(&mut app, b"\x1b[23~");
+        assert!(!app.frame().0.join("\n").contains("new_secret"));
+        press(&mut app, b"\x1b[23~\t\x1b[A");
+        assert!(!app.frame().0.join("\n").contains("new_secret"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn character_form_password_is_masked_and_saved_only_on_confirmation() {
+        let (mut app, _rx, root) = test_app();
+        profiles::manage(&app.store, "world add Home localhost 4201").unwrap();
+        submit(&mut app, "/character add").unwrap();
+        app.key(action("enter")).unwrap();
+        app.key(Key::Paste("Hero".into())).unwrap();
+        let secret = r#"secret "quoted" \ value"#;
+        for password in [secret, "replacement"] {
+            for _ in 0..2 {
+                app.key(action("tab")).unwrap();
+            }
+            app.key(Key::Paste(password.into())).unwrap();
+            let screen = app.frame().0.join("\n");
+            assert!(screen.contains("Password") && !screen.contains(password));
+            for key in ["tab", "tab", "enter"] {
+                app.key(action(key)).unwrap();
+            }
+            assert_eq!(
+                app.overlay.as_ref().unwrap().title,
+                "Save plaintext password on disk?"
+            );
+            if password == secret {
+                app.key(action("enter")).unwrap();
+                assert!(app.store.load_worlds().unwrap()[0].characters.is_empty());
+                assert!(app.store.load_credentials().unwrap().credentials.is_empty());
+                app.key(action("enter")).unwrap();
+            }
+            for key in ["down", "enter"] {
+                app.key(action(key)).unwrap();
+            }
+            assert_eq!(
+                app.store.load_credentials().unwrap().credentials["home/hero"].password,
+                password
+            );
+            assert!(
+                !std::fs::read_to_string(app.store.paths.worlds())
+                    .unwrap()
+                    .contains(password)
+            );
+            submit(&mut app, "/character edit Home Hero").unwrap();
+            assert!(!app.frame().0.join("\n").contains(password));
+        }
+        app.key(Key::Paste(" II".into())).unwrap();
+        app.key(action("up")).unwrap();
+        app.key(action("enter")).unwrap();
+        assert_eq!(
+            app.store.load_credentials().unwrap().credentials["home/hero"].password,
+            "replacement"
+        );
+        assert_eq!(
+            app.store.load_worlds().unwrap()[0].characters[0].name,
+            "Hero II"
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn list_worlds_escape_restores_previous_menu() {
         let (mut app, _rx, root) = test_app();
         for saved in [false, true] {
@@ -1666,11 +1768,13 @@ mod tests {
         assert_eq!(app.store.load_worlds().unwrap(), [expected.clone()]);
         submit(&mut app, r#"/character edit "The City II" Alice"#).unwrap();
         let screen = app.frame().0.join("\n");
-        assert!(screen.contains("Al") && screen.contains("private") && screen.contains("‹ true ›"));
-        for key in ["down", "down", "right", "down", "down", "enter"] {
+        assert!(screen.contains("Al") && screen.contains("inherit (prompts)"));
+        assert!(!screen.contains("Credential key") && !screen.contains("Auto login"));
+        for key in ["down", "down", "down", "left", "down", "enter"] {
             app.key(action(key)).unwrap();
         }
         expected.characters[0].auto_login = false;
+        expected.characters[0].login.mode = Some(mushr::config::LoginMode::Manual);
         assert_eq!(app.store.load_worlds().unwrap(), [expected.clone()]);
         submit(&mut app, r#"/world edit "The City II""#).unwrap();
         app.key(Key::Paste(" unsaved".into())).unwrap();
@@ -1877,8 +1981,11 @@ mod tests {
             .set_text("/CHARACTER password home id dont_save");
         assert!(!app.frame().0.join("").contains("dont_save"));
         app.key(action("enter")).unwrap();
-        let form = app.overlay.as_ref().unwrap();
-        assert!(form.mask() && form.edit.text().is_empty());
+        assert!(app.overlay.as_ref().unwrap().fields.is_some());
+        for key in ["tab", "tab", "hide"] {
+            app.key(action(key)).unwrap();
+        }
+        assert!(!app.frame().0.join("").contains("dont_save"));
         assert!(!app.recent.iter().any(|s| s.contains("dont_save")));
         app.key(action("esc")).unwrap();
         app.key(action("quit")).unwrap();

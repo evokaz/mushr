@@ -2,7 +2,7 @@ use super::*;
 use mushr::config::{CharacterProfile, LoginMode};
 
 pub(super) struct ProfileEdit {
-    prefix: String,
+    pub(super) prefix: String,
     keys: Vec<&'static str>,
     original: Vec<String>,
 }
@@ -47,7 +47,7 @@ impl Form {
             Security::Plain => "plain",
             Security::Tls => "tls",
         };
-        let login = match world.login_mode {
+        let login = |mode: &LoginMode| match mode {
             LoginMode::Manual => "manual",
             LoginMode::Template => "template",
             LoginMode::Prompts => "prompts",
@@ -61,6 +61,15 @@ impl Form {
                     c.username.clone(),
                     c.auto_login.to_string(),
                     c.credential_key.clone().unwrap_or_default(),
+                    if c.auto_login {
+                        c.login.mode.as_ref().map(login).unwrap_or("inherit")
+                    } else {
+                        "manual"
+                    }
+                    .into(),
+                    c.login.template.clone().unwrap_or_default(),
+                    c.login.username_prompt.clone().unwrap_or_default(),
+                    c.login.password_prompt.clone().unwrap_or_default(),
                 ],
             )
         } else {
@@ -71,7 +80,7 @@ impl Form {
                     world.host.clone(),
                     world.port.to_string(),
                     security.into(),
-                    login.into(),
+                    login(&world.login_mode).into(),
                     world.connect_template.clone().unwrap_or_default(),
                     world.username_prompt.clone(),
                     world.password_prompt.clone(),
@@ -84,6 +93,11 @@ impl Form {
         for ((_, editor), value) in form.fields.iter_mut().zip(&values) {
             editor.set_text(value);
         }
+        form.inherited_login = character.map(|_| world.login_mode.clone());
+        if character.is_some() {
+            form.fields.push(("Password", InputBuffer::new()));
+        }
+        form.update_overrides();
         form.profile = Some(ProfileEdit {
             prefix,
             keys,
@@ -127,6 +141,7 @@ mod tests {
             name: "Hero".into(),
             username: "Hero".into(),
             auto_login: true,
+            login: Default::default(),
             credential_key: Some("world/hero".into()),
             logging: None,
             history: None,
@@ -142,6 +157,7 @@ mod tests {
             .iter()
             .map(|(_, e)| e.text())
             .collect::<Vec<_>>();
+        values.pop();
         values[3] = "";
         assert_eq!(
             parse_command(&profile.command(&values).unwrap()).unwrap(),

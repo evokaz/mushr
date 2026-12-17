@@ -43,6 +43,10 @@ fn spec(cmd: &str) -> Option<(&'static str, Vec<Spec>)> {
                 positional("Username"),
                 keyed("Auto login (true or false)?", "auto"),
                 keyed("Credential key?", "credential"),
+                keyed("Login method?", "login"),
+                keyed("Template?", "template"),
+                keyed("Username prompt?", "username-prompt"),
+                keyed("Password prompt?", "password-prompt"),
             ],
         ),
         "character edit <world> <character> <field=value> ..." => (
@@ -54,6 +58,10 @@ fn spec(cmd: &str) -> Option<(&'static str, Vec<Spec>)> {
                 keyed("Username?", "username"),
                 keyed("Auto login (true or false)?", "auto"),
                 keyed("Credential key?", "credential"),
+                keyed("Login method?", "login"),
+                keyed("Template?", "template"),
+                keyed("Username prompt?", "username-prompt"),
+                keyed("Password prompt?", "password-prompt"),
             ],
         ),
         "settings logging <* or world or world/character> enabled=on|off [directory=path filename=pattern rotation=daily|connection] or inherit" => {
@@ -125,6 +133,7 @@ fn spec(cmd: &str) -> Option<(&'static str, Vec<Spec>)> {
 
 pub(super) fn choices(template: &str, label: &str) -> Option<&'static [&'static str]> {
     Some(match label {
+        "Login method?" => &["inherit", "template", "prompts", "manual"],
         "Security (plain or tls)?" => &["plain", "tls"],
         "Login (manual, template or prompts)?" if template.starts_with("world add ") => {
             &["", "manual", "template", "prompts"]
@@ -416,7 +425,22 @@ mod tests {
     #[test]
     fn edit_skips_empty_fields_and_escapes_values() {
         let cmd = "character edit <world> <character> <field=value> ...";
-        let result = command(cmd, &["home", "hero", "A \"quoted\" name", "", "true", ""]).unwrap();
+        let result = command(
+            cmd,
+            &[
+                "home",
+                "hero",
+                "A \"quoted\" name",
+                "",
+                "true",
+                "",
+                "",
+                "",
+                "",
+                "",
+            ],
+        )
+        .unwrap();
         assert_eq!(
             parse_command(&result).unwrap(),
             [
