@@ -303,7 +303,7 @@ impl App {
             fields::command(template, &values)?
         };
         if command.is_empty() {
-            self.overlay = None;
+            self.finish_form();
             self.notice = "No changes".into();
             return Ok(());
         }

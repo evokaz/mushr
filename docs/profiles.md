@@ -11,7 +11,7 @@ In **Add world**, only Name, Host, and Port are required. You can set Login to *
 
 ## Editing and deleting profiles
 
-Choose **Edit world** or **Delete world**, then select a saved world. For characters, choose the world first and then the character. Edit forms show the current values. **Confirm** saves only your changes. Escape discards the draft and returns to the picker. Deletion starts with **Cancel** selected.
+Choose **Edit world** or **Delete world**, then select a saved world. For characters, choose the world first and then the character. Edit forms show the current values. **Confirm** saves only your changes. Escape discards the draft and returns to the picker. Deletion starts with **Cancel** selected. After you add, edit or delete a profile, the menu reopens with the same action highlighted and the saved connections updated.
 
 In logging, history and protocol forms, use Left and Right to select a scope or type it and press Tab. The fields show the settings in effect for that scope. Switching scopes replaces the draft. Confirming unchanged values preserves inheritance.
 

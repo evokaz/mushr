@@ -1,0 +1,159 @@
+use super::tests::{action, test_app};
+use super::*;
+
+fn open_form(app: &mut App, name: &str) -> String {
+    let o = app.overlay.as_mut().expect("menu remains open");
+    let index = o.items.iter().position(|(label, _)| label == name).unwrap();
+    o.index = index;
+    o.sidebar = false;
+    let choice = o.items[index].1.clone();
+    app.choose(choice).unwrap();
+    name.to_owned()
+}
+
+fn assert_return(app: &App, name: String) {
+    let o = app.overlay.as_ref().expect("return to originating menu");
+    assert_eq!(o.title, "Worlds");
+    assert!(o.dashboard);
+    assert!(!o.sidebar);
+    assert_eq!(o.items[o.index].0, name);
+}
+
+fn fill(app: &mut App, values: &[&str]) {
+    for value in values {
+        if !value.is_empty() {
+            app.key(Key::Paste((*value).into())).unwrap();
+        }
+        app.key(action("tab")).unwrap();
+    }
+    for _ in values.len()..8 {
+        app.key(action("tab")).unwrap();
+    }
+    app.key(action("enter")).unwrap();
+}
+
+#[test]
+fn profile_actions_return_to_refreshed_worlds_dashboard() {
+    let (mut app, _rx, root) = test_app();
+    app.menu("Menu");
+    let add = open_form(&mut app, "Add world");
+    fill(&mut app, &["Town", "localhost", "4201", "tls"]);
+    assert_return(&app, add);
+    assert!(
+        app.overlay
+            .as_ref()
+            .unwrap()
+            .items
+            .iter()
+            .any(|(label, _)| label.contains("Town"))
+    );
+
+    let edit = open_form(&mut app, "Edit world");
+    app.key(action("enter")).unwrap(); // Select Town
+    app.key(Key::Paste(" II".into())).unwrap();
+    for _ in 0..8 {
+        app.key(action("tab")).unwrap();
+    }
+    app.key(action("enter")).unwrap();
+    assert_return(&app, edit);
+    assert!(
+        app.overlay
+            .as_ref()
+            .unwrap()
+            .items
+            .iter()
+            .any(|(label, _)| label.contains("Town II"))
+    );
+
+    let add_character = open_form(&mut app, "Add character");
+    for value in ["Town II", "Alice", "Alice", "", ""] {
+        if !value.is_empty() {
+            app.key(Key::Paste(value.into())).unwrap();
+        }
+        app.key(action("tab")).unwrap();
+    }
+    app.key(action("enter")).unwrap();
+    assert_return(&app, add_character);
+
+    let edit_character = open_form(&mut app, "Edit character");
+    app.key(action("enter")).unwrap(); // Select world
+    app.key(action("enter")).unwrap(); // Select character
+    app.key(Key::Paste(" II".into())).unwrap();
+    for _ in 0..4 {
+        app.key(action("tab")).unwrap();
+    }
+    app.key(action("enter")).unwrap();
+    assert_return(&app, edit_character);
+    assert_eq!(
+        app.store.load_worlds().unwrap()[0].characters[0].name,
+        "Alice II"
+    );
+
+    let delete_character = open_form(&mut app, "Delete character");
+    app.key(action("enter")).unwrap();
+    app.key(action("enter")).unwrap();
+    app.key(action("down")).unwrap();
+    app.key(action("enter")).unwrap();
+    assert_return(&app, delete_character);
+    assert!(app.store.load_worlds().unwrap()[0].characters.is_empty());
+
+    let delete_world = open_form(&mut app, "Delete world");
+    app.key(action("enter")).unwrap();
+    app.key(action("down")).unwrap();
+    app.key(action("enter")).unwrap();
+    assert_return(&app, delete_world);
+    assert!(app.store.load_worlds().unwrap().is_empty());
+    assert!(
+        !app.overlay
+            .as_ref()
+            .unwrap()
+            .items
+            .iter()
+            .any(|(label, _)| label.contains("Town II"))
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn nested_form_returns_to_appearance_and_keeps_settings_parent() {
+    let (mut app, _rx, root) = test_app();
+    app.menu("Settings");
+    open_form(&mut app, "Appearance");
+    open_form(&mut app, "Input height");
+    app.key(action("backspace")).unwrap();
+    app.key(Key::Text('3')).unwrap();
+    app.key(action("tab")).unwrap();
+    app.key(action("enter")).unwrap();
+    assert_eq!(app.input_height, 3);
+    let menu = app.overlay.as_ref().unwrap();
+    assert_eq!(menu.title, "Appearance");
+    assert_eq!(menu.items[menu.index].0, "Input height");
+    app.key(action("esc")).unwrap();
+    assert_eq!(app.overlay.as_ref().unwrap().title, "Settings");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn unchanged_edits_and_results_return_to_their_origin() {
+    let (mut app, _rx, root) = test_app();
+    profiles::manage(&app.store, "world add Town localhost 4201").unwrap();
+    app.menu("Settings");
+    open_form(&mut app, "Edit world");
+    for key in ["enter", "up", "enter"] {
+        app.key(action(key)).unwrap();
+    }
+    assert_eq!(app.notice, "No changes");
+    assert_eq!(app.overlay.as_ref().unwrap().title, "Settings");
+    open_form(&mut app, "Show settings");
+    for key in ["right", "tab", "enter"] {
+        app.key(action(key)).unwrap();
+    }
+    assert_eq!(app.overlay.as_ref().unwrap().title, "Details");
+    app.key(action("esc")).unwrap();
+    let menu = app.overlay.as_ref().unwrap();
+    assert_eq!(menu.title, "Settings");
+    assert_eq!(menu.items[menu.index].0, "Show settings");
+    app.key(action("esc")).unwrap();
+    assert!(app.overlay.is_none());
+    std::fs::remove_dir_all(root).unwrap();
+}

@@ -62,6 +62,41 @@ with tempfile.TemporaryDirectory() as home:
         time.sleep(0.2)
         key(b"\x1b")  # Close dashboard
         time.sleep(0.2)
+        key(b"\x1bOQ")  # Open dashboard at Worlds
+        time.sleep(0.15)
+        key(b"\x1b[C\x1b[B\x1b[B\r")  # Add world
+        wait_for(b"Add world", b"Host", b"Port")
+        key(b"Menu Town\tmenu.example\t4201\t\x1b[C\t\t\t\t\t\r")
+        wait_for(b"world added: menu-town")
+        time.sleep(0.15)
+        # The dashboard keeps Add world selected and now lists the saved world.
+        key(b"\x1b[B\r")  # Edit world
+        wait_for(b"Select world", b"Menu Town")
+        key(b"\r")
+        wait_for(b"menu.example", b"4201")
+        key(b" II\x1b[A\r")
+        wait_for(b"world updated: menu-town")
+        time.sleep(0.15)
+        key(b"\x1b[B\r")  # Delete world
+        wait_for(b"Select world", b"Menu Town II")
+        key(b"\r")
+        wait_for(b"Delete Menu Town II?", b"Cancel", b"Confirm delete")
+        key(b"\x1b[B\r")  # Confirm delete
+        wait_for(b"world deleted: menu-town")
+        time.sleep(0.15)
+        key(b"\x1b[D")  # Return to categories
+        time.sleep(0.15)
+        key(b"\x1b[B\x1b[B\x1b[B\x1b[B")  # Settings
+        wait_for(b"Bind shortcut")
+        key(b"\x1b[C\x1b[B\x1b[B\x1b[B\r")
+        wait_for(b"Bind shortcut")
+        key(b"f12\t\x1b[C\t\r")  # Existing action can be changed with arrows
+        wait_for(b"bound f12")
+        time.sleep(0.15)
+        key(b"\x1b")  # Return to categories
+        time.sleep(0.2)
+        key(b"\x1b")  # Close dashboard
+        time.sleep(0.2)
         key(b'/world add "Test Town" mud.example 4201 tls\r')
         wait_for(b"world added: test-town")
         key(b"/world edit\r")

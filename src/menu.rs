@@ -1,6 +1,8 @@
 use super::*;
 mod fields;
 mod form;
+#[cfg(test)]
+mod navigation_tests;
 mod slash;
 #[derive(Clone)]
 enum Choice {
@@ -19,6 +21,7 @@ enum Choice {
 type Items = Vec<(String, Choice)>;
 pub(super) struct Overlay {
     title: String,
+    menu_name: Option<&'static str>,
     items: Items,
     index: usize,
     edit: InputBuffer,
@@ -85,6 +88,7 @@ impl App {
     fn overlay(&mut self, title: &str, items: Items) {
         self.overlay = Some(Overlay {
             title: title.into(),
+            menu_name: None,
             items,
             index: 0,
             edit: InputBuffer::new(),
@@ -97,7 +101,6 @@ impl App {
         })
     }
     pub(super) fn menu(&mut self, name: &'static str) {
-        use Choice::*;
         if name == "Menu" {
             self.menu("Worlds");
             let menu = self.overlay.as_mut().unwrap();
@@ -105,6 +108,12 @@ impl App {
             menu.sidebar = true;
             return;
         }
+        self.overlay(name, self.menu_items(name));
+        self.overlay.as_mut().unwrap().menu_name = Some(name);
+    }
+
+    fn menu_items(&self, name: &str) -> Items {
+        use Choice::*;
         let mut items: Items = vec![];
         let action = |s: &str| Action(s.into());
         match name {
@@ -181,8 +190,35 @@ impl App {
             }
             _ => {}
         }
-        self.overlay(name, items)
+        items
     }
+
+    // A completed action can have several intermediate pickers and prompts.
+    // Keep the originating menu and its parents, but discard that entire draft.
+    fn finish_form(&mut self) {
+        while let Some(mut page) = self.overlay.take() {
+            if let Some(name) = page.menu_name {
+                if name == "Worlds" {
+                    // Saved connections precede the actions, so their indices
+                    // shift whenever a world or character is added or deleted.
+                    let items = self.menu_items(name);
+                    if let Some((_, Choice::Form(_, template))) = page.items.get(page.index)
+                        && let Some(index) = items.iter().position(
+                            |(_, choice)| matches!(choice, Choice::Form(_, t) if t == template),
+                        )
+                    {
+                        page.index = index;
+                    }
+                    page.index = page.index.min(items.len().saturating_sub(1));
+                    page.items = items;
+                }
+                self.overlay = Some(page);
+                break;
+            }
+            self.overlay = page.back.map(|parent| *parent);
+        }
+    }
+
     fn choose(&mut self, c: Choice) -> Result<()> {
         use Choice::*;
         match c {
@@ -322,8 +358,23 @@ impl App {
                     }
                     msg
                 };
-                let list_worlds = cmd == "world list";
-                if list_worlds || msg.contains('\n') || msg.width() > self.size.0 as usize {
+                if group == slash::QUICK
+                    || cmd.starts_with("scroll ")
+                    || cmd.starts_with("pane move ")
+                {
+                    self.overlay = None;
+                } else {
+                    self.finish_form();
+                }
+                let list_worlds = group == "world list";
+                let report = matches!(group, "alias list" | "trigger list")
+                    || group.starts_with("character list ")
+                    || group.starts_with("settings show ")
+                    || group.contains(" preview ");
+                if list_worlds
+                    || msg.contains('\n')
+                    || ((report || self.overlay.is_none()) && msg.width() > self.size.0 as usize)
+                {
                     let width = (self.size.0 as usize).saturating_sub(5).max(1);
                     let mut lines = vec![];
                     for text in msg.lines() {
@@ -337,14 +388,15 @@ impl App {
                         }
                         lines.push((row, Choice::Back))
                     }
-                    if list_worlds {
-                        self.overlay("List worlds", lines);
-                    } else {
-                        self.overlay = None;
-                        self.overlay("Details", lines);
-                    }
+                    self.overlay(
+                        if list_worlds {
+                            "List worlds"
+                        } else {
+                            "Details"
+                        },
+                        lines,
+                    );
                 } else {
-                    self.overlay = None;
                     self.notice = msg
                 }
             }
@@ -596,6 +648,7 @@ impl App {
                 0 => {
                     if let Some((Some(index), _)) = lines.get(start + y - 3) {
                         let choice = o.items[*index].1.clone();
+                        self.overlay.as_mut().unwrap().index = *index;
                         self.choose(choice)?;
                     }
                 }
@@ -1349,10 +1402,10 @@ fn input_row(editor: &InputBuffer, prefix: &str, mask: bool, w: usize) -> (Strin
 mod tests {
     use super::*;
     use mushr::config::ConfigPaths;
-    fn action(a: &str) -> Key {
+    pub(super) fn action(a: &str) -> Key {
         Key::Action(a.to_owned())
     }
-    fn test_app() -> (App, Receiver<Event>, std::path::PathBuf) {
+    pub(super) fn test_app() -> (App, Receiver<Event>, std::path::PathBuf) {
         let root = std::env::temp_dir().join(format!(
             "mushr-app-{}-{:?}-{}",
             std::process::id(),
@@ -1894,6 +1947,8 @@ mod tests {
             }
             sock.write_all(b"mock_secret\r\nDone\r\n").unwrap();
         });
+        assert_eq!(app.overlay.as_ref().unwrap().title, "Worlds");
+        app.key(action("esc")).unwrap();
         submit(&mut app, "/connect local alice").unwrap();
         assert_eq!(app.sessions.len(), 1);
         assert!(app.overlay.is_none());
