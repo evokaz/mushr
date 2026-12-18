@@ -1,5 +1,5 @@
 use super::*;
-use mushr::config::{CharacterProfile, LoginMode};
+use mushr::config::{CharacterProfile, LogRotation, LoggingConfig, LoginMode};
 
 pub(super) struct ProfileEdit {
     pub(super) prefix: String,
@@ -11,13 +11,48 @@ fn quote(value: &str) -> String {
     format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
+fn logging_values(logging: &LoggingConfig, inherited: bool) -> Vec<String> {
+    let flag = |value| if value { "on" } else { "off" };
+    vec![
+        if inherited {
+            "inherit"
+        } else {
+            flag(logging.enabled)
+        }
+        .into(),
+        logging.directory.clone().unwrap_or_default(),
+        logging.filename.clone().unwrap_or_default(),
+        match logging.rotation {
+            LogRotation::Daily => "daily",
+            LogRotation::PerConnection => "connection",
+        }
+        .into(),
+        flag(logging.timestamps).into(),
+        flag(logging.include_commands).into(),
+        flag(logging.preserve_ansi).into(),
+    ]
+}
+
 impl ProfileEdit {
     pub(super) fn command(&self, values: &[&str]) -> Result<String> {
         if values.len() != self.keys.len() {
             return Err("Incorrect number of fields".into());
         }
         let mut command = self.prefix.clone();
+        let inherit_logging = self
+            .keys
+            .iter()
+            .zip(values)
+            .any(|(key, value)| *key == "logging" && *value == "inherit");
         for ((key, old), value) in self.keys.iter().zip(&self.original).zip(values) {
+            if inherit_logging
+                && matches!(
+                    *key,
+                    "directory" | "filename" | "rotation" | "timestamps" | "commands" | "ansi"
+                )
+            {
+                continue;
+            }
             if old != value {
                 if matches!(
                     *key,
@@ -53,7 +88,7 @@ impl Form {
             LoginMode::Prompts => "prompts",
         };
         let keys = fields::edit_keys(template);
-        let (prefix, values) = if let Some(c) = character {
+        let (prefix, mut values) = if let Some(c) = character {
             (
                 format!("character edit {} {}", quote(&world.id), quote(&c.id)),
                 vec![
@@ -87,6 +122,13 @@ impl Form {
                 ],
             )
         };
+        let logging = character
+            .and_then(|c| c.logging.as_ref())
+            .unwrap_or(&world.logging);
+        values.extend(logging_values(
+            logging,
+            character.is_some_and(|c| c.logging.is_none()),
+        ));
         let mut form = Self::new(template);
         form.fields.drain(..if character.is_some() { 2 } else { 1 });
         assert_eq!(form.fields.len(), values.len());
@@ -111,6 +153,107 @@ impl Form {
 mod tests {
     use super::*;
     use mushr::automation::parse_command;
+
+    #[test]
+    fn character_logging_override_and_inheritance() {
+        let world = WorldProfile::new("world", "World", "example.org", 4201);
+        let character = CharacterProfile {
+            id: "hero".into(),
+            name: "Hero".into(),
+            username: "Hero".into(),
+            auto_login: false,
+            login: Default::default(),
+            credential_key: None,
+            logging: None,
+        };
+        let form = Form::for_profile(
+            "character edit <world> <character> <field=value> ...",
+            &world,
+            Some(&character),
+        );
+        let profile = form.profile.as_ref().unwrap();
+        let mut values = profile
+            .original
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>();
+        let logging = profile
+            .keys
+            .iter()
+            .position(|key| *key == "logging")
+            .unwrap();
+        let directory = profile
+            .keys
+            .iter()
+            .position(|key| *key == "directory")
+            .unwrap();
+        assert_eq!(values[logging], "inherit");
+        values[logging] = "on";
+        values[directory] = "hero logs";
+        assert_eq!(
+            parse_command(&profile.command(&values).unwrap()).unwrap(),
+            [
+                "character",
+                "edit",
+                "world",
+                "hero",
+                "logging=on",
+                "directory=hero logs"
+            ]
+        );
+        values[logging] = "inherit";
+        assert!(profile.command(&values).unwrap().is_empty());
+    }
+
+    #[test]
+    fn world_logging_changes_are_emitted_with_profile_fields() {
+        let world = WorldProfile::new("world", "World", "example.org", 4201);
+        let form = Form::for_profile("world edit <world> <field=value> ...", &world, None);
+        let profile = form.profile.as_ref().unwrap();
+        let mut values = profile
+            .original
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>();
+        let logging = profile
+            .keys
+            .iter()
+            .position(|key| *key == "logging")
+            .unwrap();
+        let ansi = profile.keys.iter().position(|key| *key == "ansi").unwrap();
+        values[logging] = "on";
+        values[ansi] = "on";
+        assert_eq!(
+            parse_command(&profile.command(&values).unwrap()).unwrap(),
+            ["world", "edit", "world", "logging=on", "ansi=on"]
+        );
+    }
+
+    #[test]
+    fn logging_heading_and_options_follow_the_toggle() {
+        let world = WorldProfile::new("world", "World", "example.org", 4201);
+        let mut form = Form::for_profile("world edit <world> <field=value> ...", &world, None);
+        let toggle = form
+            .fields
+            .iter()
+            .position(|(label, _)| *label == "Log transcripts")
+            .unwrap();
+        form.fields[toggle].1.set_text("off");
+        assert_eq!(form.visible_fields().last(), Some(&toggle));
+        let rows = form.display_rows();
+        assert_eq!(rows.iter().filter(|row| row.is_none()).count(), 1);
+        let mut frame = vec![String::new(); 24];
+        form.draw(&mut frame, 80, "\x1b[32m");
+        assert!(frame.iter().any(|row| row == "\x1b[32m  Logging\x1b[0m"));
+        form.fields[toggle].1.set_text("on");
+        assert!(form.visible_fields().contains(&(toggle + 1)));
+        form.focus = form
+            .visible_fields()
+            .iter()
+            .position(|&i| i == toggle)
+            .unwrap();
+        assert_eq!(form.display_rows()[form.focus + 1], Some(form.focus));
+    }
 
     #[test]
     fn world_edit_only_emits_changed_fields() {

@@ -60,18 +60,19 @@ impl LogOptions {
             .replace("{world}", &world)
             .replace("{character}", &character);
         let filename = sanitize_filename(&filename);
-        let filename = if filename.ends_with(".log") {
-            filename
-        } else {
-            format!("{filename}.log")
-        };
+        let extension = if config.preserve_ansi { "html" } else { "log" };
+        let stem = filename
+            .strip_suffix(".log")
+            .or_else(|| filename.strip_suffix(".html"))
+            .unwrap_or(&filename);
+        let filename = format!("{stem}.{extension}");
         let filename = match config.rotation {
             LogRotation::PerConnection => {
                 static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
                 let seq = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 format!(
-                    "{}-{}-{}-{seq}.log",
-                    filename.trim_end_matches(".log"),
+                    "{}-{}-{}-{seq}.{extension}",
+                    stem,
                     SystemTime::now()
                         .duration_since(UNIX_EPOCH)
                         .unwrap_or_default()
@@ -113,10 +114,7 @@ impl TranscriptLogger {
             fs::create_dir_all(parent)?;
         }
         let start_day = utc_date_stamp();
-        let file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(log_path(&options, &start_day))?;
+        let file = open_log(&log_path(&options, &start_day), options.preserve_ansi)?;
         let (sender, receiver) = mpsc::sync_channel(options.queue_capacity.max(1));
         let worker_error = Arc::new(Mutex::new(None));
         let error_slot = Arc::clone(&worker_error);
@@ -241,6 +239,7 @@ fn writer_loop(
     options: LogOptions,
     mut day: String,
 ) -> io::Result<()> {
+    let mut html = HtmlTranscript::default();
     while let Ok(event) = receiver.recv() {
         if options.rotation == LogRotation::Daily
             && matches!(event, LogEvent::Output(_) | LogEvent::Command(_))
@@ -248,17 +247,16 @@ fn writer_loop(
             let current = utc_date_stamp();
             if current != day {
                 file.flush()?;
-                file = OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(log_path(&options, &current))?;
+                file = open_log(&log_path(&options, &current), options.preserve_ansi)?;
                 day = current;
             }
         }
         match event {
-            LogEvent::Output(output) => write_entry(&mut file, &output, false, &options)?,
+            LogEvent::Output(output) => {
+                write_entry(&mut file, &output, false, &options, &mut html)?
+            }
             LogEvent::Command(command) if options.include_commands => {
-                write_entry(&mut file, &command, true, &options)?
+                write_entry(&mut file, &command, true, &options, &mut html)?
             }
             LogEvent::Command(_) => {}
             LogEvent::Flush(reply) => {
@@ -282,12 +280,17 @@ fn clone_error(error: &io::Error) -> io::Error {
     io::Error::new(error.kind(), error.to_string())
 }
 
-fn write_entry(file: &mut File, text: &str, command: bool, options: &LogOptions) -> io::Result<()> {
-    let text = if options.preserve_ansi {
-        text.to_owned()
-    } else {
-        strip_ansi(text)
-    };
+fn write_entry(
+    file: &mut File,
+    text: &str,
+    command: bool,
+    options: &LogOptions,
+    html: &mut HtmlTranscript,
+) -> io::Result<()> {
+    if options.preserve_ansi {
+        return html.write(file, text, command, options.timestamps);
+    }
+    let text = strip_ansi(text);
     if text.is_empty() {
         return Ok(());
     }
@@ -361,7 +364,10 @@ fn log_path(options: &LogOptions, day: &str) -> PathBuf {
         .file_stem()
         .unwrap_or_default()
         .to_string_lossy();
-    options.path.with_file_name(format!("{stem}-{day}.log"))
+    let extension = if options.preserve_ansi { "html" } else { "log" };
+    options
+        .path
+        .with_file_name(format!("{stem}-{day}.{extension}"))
 }
 
 fn utc_date_stamp() -> String {
@@ -490,6 +496,70 @@ mod tests {
     }
 
     #[test]
+    fn color_transcript_writes_escaped_html_with_controls() {
+        let path = temporary_path("color");
+        let config = LoggingConfig {
+            preserve_ansi: true,
+            timestamps: false,
+            ..LoggingConfig::default()
+        };
+        let options = LogOptions::for_connection(path.parent().unwrap(), "world", None, &config);
+        let path = options.path.clone();
+        assert_eq!(path.extension().unwrap(), "html");
+        let logger = TranscriptLogger::start(options).unwrap();
+        let line = "\x1b[31m<red & bright>\x1b[0m\n";
+        logger.append_output(line).unwrap();
+        logger.shutdown().unwrap();
+        let content = fs::read_to_string(&path).unwrap();
+        assert!(content.contains("color:#aa0000;"));
+        assert!(content.contains("&lt;red &amp; bright&gt;"));
+        assert!(content.contains("Hide timestamps") && content.contains("Hide colors"));
+        assert!(!content.contains('\u{1b}'));
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn html_handles_fragmented_styles_and_terminal_controls() {
+        let path = temporary_path("html-fragments").with_extension("html");
+        let mut options = LogOptions::new(&path);
+        options.preserve_ansi = true;
+        let logger = TranscriptLogger::start(options).unwrap();
+        logger.append_output("\x1b[38;2;12;").unwrap();
+        logger.append_output("34;56mhello\x1b]52;c;secret").unwrap();
+        logger.append_output("\x07world\x1b[0m").unwrap();
+        logger.shutdown().unwrap();
+        let content = fs::read_to_string(&path).unwrap();
+        assert!(content.contains("color:#0c2238;"));
+        assert!(content.contains("hello") && content.contains("world"));
+        assert!(!content.contains("secret") && !content.contains('\u{1b}'));
+        assert!(content.contains("class=\"timestamp\""));
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn daily_html_appends_without_repeating_the_header() {
+        let path = temporary_path("html-daily");
+        let config = LoggingConfig {
+            preserve_ansi: true,
+            rotation: LogRotation::Daily,
+            filename: Some("custom.log".into()),
+            ..LoggingConfig::default()
+        };
+        let options = LogOptions::for_connection(path.parent().unwrap(), "world", None, &config);
+        let actual = log_path(&options, &utc_date_stamp());
+        assert_eq!(actual.extension().unwrap(), "html");
+        for line in ["first", "second"] {
+            let logger = TranscriptLogger::start(options.clone()).unwrap();
+            logger.append_output(line).unwrap();
+            logger.shutdown().unwrap();
+        }
+        let content = fs::read_to_string(actual).unwrap();
+        assert_eq!(content.matches("<!doctype html>").count(), 1);
+        assert!(content.contains("first") && content.contains("second"));
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
     fn shutdown_drains_bounded_queue() {
         let path = temporary_path("queue");
         let mut options = LogOptions::new(&path);
@@ -508,5 +578,287 @@ mod tests {
         let text = fs::read_to_string(&path).unwrap();
         assert_eq!(text.matches("line ").count(), 100);
         let _ = fs::remove_file(path);
+    }
+}
+
+const HTML_HEADER: &str = r#"<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>mushr transcript</title>
+<style>
+body { background:#17191c; color:#ddd; font:14px monospace; }
+.controls { position:sticky; top:0; background:#17191c; padding:8px; }
+.transcript { white-space:pre-wrap; overflow-wrap:anywhere; }
+body:has(#hide-timestamps:checked) .transcript .timestamp { display:none; }
+body:has(#hide-colors:checked) .transcript .ansi { color:inherit !important; background:transparent !important; text-decoration:none !important; font-weight:normal !important; font-style:normal !important; }
+</style></head><body>
+<div class="controls"><label><input id="hide-timestamps" type="checkbox"> Hide timestamps</label>
+<label><input id="hide-colors" type="checkbox"> Hide colors</label></div>
+"#;
+
+fn open_log(path: &Path, html: bool) -> io::Result<File> {
+    static OPEN_LOCK: Mutex<()> = Mutex::new(());
+    let _guard = OPEN_LOCK
+        .lock()
+        .map_err(|_| io::Error::other("log open lock poisoned"))?;
+    let mut file = OpenOptions::new().create(true).append(true).open(path)?;
+    if html && file.metadata()?.len() == 0 {
+        file.write_all(HTML_HEADER.as_bytes())?;
+    }
+    Ok(file)
+}
+
+#[derive(Default)]
+struct HtmlTranscript {
+    escape: String,
+    state: EscapeState,
+    style: HtmlStyle,
+}
+
+#[derive(Default)]
+enum EscapeState {
+    #[default]
+    Text,
+    Escape,
+    Csi,
+    Osc,
+    OscEscape,
+}
+
+#[derive(Default)]
+struct HtmlStyle {
+    foreground: Option<String>,
+    background: Option<String>,
+    bold: bool,
+    italic: bool,
+    underline: bool,
+    inverse: bool,
+}
+
+impl HtmlStyle {
+    fn sgr(&mut self, sequence: &str) {
+        let codes: Vec<u16> = sequence
+            .split(';')
+            .map(|s| s.parse().unwrap_or(0))
+            .collect();
+        let mut i = 0;
+        while i < codes.len() {
+            match codes[i] {
+                0 => *self = Self::default(),
+                1 => self.bold = true,
+                3 => self.italic = true,
+                4 => self.underline = true,
+                7 => self.inverse = true,
+                22 => self.bold = false,
+                23 => self.italic = false,
+                24 => self.underline = false,
+                27 => self.inverse = false,
+                30..=37 | 90..=97 => self.foreground = Some(ansi_color(codes[i])),
+                40..=47 | 100..=107 => self.background = Some(ansi_color(codes[i] - 10)),
+                39 => self.foreground = None,
+                49 => self.background = None,
+                38 | 48 => {
+                    let foreground = codes[i] == 38;
+                    let color = match codes.get(i + 1) {
+                        Some(5) if i + 2 < codes.len() => {
+                            i += 2;
+                            Some(indexed_color(codes[i].min(255) as u8))
+                        }
+                        Some(2) if i + 4 < codes.len() => {
+                            let color = format!(
+                                "#{:02x}{:02x}{:02x}",
+                                codes[i + 2].min(255),
+                                codes[i + 3].min(255),
+                                codes[i + 4].min(255)
+                            );
+                            i += 4;
+                            Some(color)
+                        }
+                        _ => None,
+                    };
+                    if let Some(color) = color {
+                        if foreground {
+                            self.foreground = Some(color);
+                        } else {
+                            self.background = Some(color);
+                        }
+                    }
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+    }
+
+    fn css(&self) -> String {
+        let (foreground, background) = if self.inverse {
+            (
+                Some(self.background.as_deref().unwrap_or("#17191c")),
+                Some(self.foreground.as_deref().unwrap_or("#ddd")),
+            )
+        } else {
+            (self.foreground.as_deref(), self.background.as_deref())
+        };
+        let mut css = String::new();
+        if let Some(color) = foreground {
+            css.push_str(&format!("color:{color};"));
+        }
+        if let Some(color) = background {
+            css.push_str(&format!("background-color:{color};"));
+        }
+        if self.bold {
+            css.push_str("font-weight:bold;");
+        }
+        if self.italic {
+            css.push_str("font-style:italic;");
+        }
+        if self.underline {
+            css.push_str("text-decoration:underline;");
+        }
+        css
+    }
+}
+
+fn ansi_color(code: u16) -> String {
+    const COLORS: [&str; 16] = [
+        "#000000", "#aa0000", "#00aa00", "#aa5500", "#0000aa", "#aa00aa", "#00aaaa", "#aaaaaa",
+        "#555555", "#ff5555", "#55ff55", "#ffff55", "#5555ff", "#ff55ff", "#55ffff", "#ffffff",
+    ];
+    let index = if code >= 90 { code - 90 + 8 } else { code - 30 };
+    COLORS[index as usize].to_owned()
+}
+
+fn indexed_color(index: u8) -> String {
+    match index {
+        0..=7 => ansi_color(30 + u16::from(index)),
+        8..=15 => ansi_color(90 + u16::from(index - 8)),
+        16..=231 => {
+            const LEVELS: [u8; 6] = [0, 95, 135, 175, 215, 255];
+            let index = usize::from(index - 16);
+            format!(
+                "#{:02x}{:02x}{:02x}",
+                LEVELS[index / 36],
+                LEVELS[index / 6 % 6],
+                LEVELS[index % 6]
+            )
+        }
+        _ => {
+            let level = 8 + (index - 232) * 10;
+            format!("#{level:02x}{level:02x}{level:02x}")
+        }
+    }
+}
+
+impl HtmlTranscript {
+    fn write(
+        &mut self,
+        file: &mut File,
+        text: &str,
+        command: bool,
+        timestamps: bool,
+    ) -> io::Result<()> {
+        let mut rendered = String::new();
+        let mut line_start = true;
+        let mut span_open = false;
+        let mut css = self.style.css();
+        for ch in text.chars() {
+            match self.state {
+                EscapeState::Text => match ch {
+                    '\x1b' => self.state = EscapeState::Escape,
+                    '\r' => {}
+                    '\n' => {
+                        if line_start && timestamps {
+                            rendered.push_str(&format!(
+                                "<span class=\"timestamp\">[{}] </span>",
+                                timestamp()
+                            ));
+                        }
+                        if span_open {
+                            rendered.push_str("</span>");
+                            span_open = false;
+                        }
+                        rendered.push('\n');
+                        line_start = true;
+                    }
+                    c if c == '\t' || !c.is_control() => {
+                        if line_start {
+                            if timestamps {
+                                rendered.push_str(&format!(
+                                    "<span class=\"timestamp\">[{}] </span>",
+                                    timestamp()
+                                ));
+                            }
+                            if command {
+                                rendered.push_str("&gt; ");
+                            }
+                            line_start = false;
+                        }
+                        if !span_open && !css.is_empty() {
+                            rendered.push_str(&format!("<span class=\"ansi\" style=\"{css}\">"));
+                            span_open = true;
+                        }
+                        match c {
+                            '&' => rendered.push_str("&amp;"),
+                            '<' => rendered.push_str("&lt;"),
+                            '>' => rendered.push_str("&gt;"),
+                            '"' => rendered.push_str("&quot;"),
+                            '\'' => rendered.push_str("&#39;"),
+                            _ => rendered.push(c),
+                        }
+                    }
+                    _ => {}
+                },
+                EscapeState::Escape => {
+                    self.state = match ch {
+                        '[' => {
+                            self.escape.clear();
+                            EscapeState::Csi
+                        }
+                        ']' | 'P' | '_' | '^' | 'X' => EscapeState::Osc,
+                        _ => EscapeState::Text,
+                    };
+                }
+                EscapeState::Csi => {
+                    if ('@'..='~').contains(&ch) {
+                        if ch == 'm' && self.escape.chars().all(|c| c.is_ascii_digit() || c == ';')
+                        {
+                            if span_open {
+                                rendered.push_str("</span>");
+                                span_open = false;
+                            }
+                            self.style.sgr(&self.escape);
+                            css = self.style.css();
+                        }
+                        self.state = EscapeState::Text;
+                    } else if self.escape.len() < 128 {
+                        self.escape.push(ch);
+                    } else {
+                        self.state = EscapeState::Text;
+                    }
+                }
+                EscapeState::Osc => {
+                    if ch == '\x07' {
+                        self.state = EscapeState::Text;
+                    } else if ch == '\x1b' {
+                        self.state = EscapeState::OscEscape;
+                    }
+                }
+                EscapeState::OscEscape => {
+                    self.state = if ch == '\\' {
+                        EscapeState::Text
+                    } else {
+                        EscapeState::Osc
+                    };
+                }
+            }
+        }
+        if span_open {
+            rendered.push_str("</span>");
+        }
+        if !line_start {
+            rendered.push('\n');
+        }
+        if rendered.is_empty() {
+            return Ok(());
+        }
+        file.write_all(format!("<div class=\"transcript\">{rendered}</div>\n").as_bytes())
     }
 }

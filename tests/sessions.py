@@ -1,5 +1,6 @@
 """Unix PTY integration test for concurrent sessions, menus, paste and cleanup."""
 import os
+from pathlib import Path
 import pty
 import select
 import socket
@@ -21,7 +22,7 @@ def wait_for(text):
 def key(data):
     os.write(master, data)
 
-def check_argument_completion(listener, active):
+def check_argument_completion(listener, active, logs):
     key(b'/pane split v "Page Inbox"\r/pane hide Pag\t')
     wait_for(b'/pane hide "Page Inbox"')
     key(b"\r")
@@ -34,6 +35,8 @@ def check_argument_completion(listener, active):
     wait_for(b"world added: home")
     key(b"/character add Home Hero Alice\r")
     wait_for(b"character added: home/hero")
+    key(f'/character edit Home Hero logging=on ansi=on "directory={logs}"\r'.encode())
+    wait_for(b"character updated: home/hero")
     # A similarly named character on another world must not cause ambiguity.
     key(f"/world add Away 127.0.0.1 {port} plain\r".encode())
     wait_for(b"world added: away")
@@ -46,10 +49,11 @@ def check_argument_completion(listener, active):
     assert not select.select([listener, active], [], [], .1)[0]
     key(b"\r")
     with listener.accept()[0] as saved:
-        saved.sendall(b"Saved character connected\r\n")
-        wait_for(b"Saved character connected")
+        saved.sendall(b"Saved character connected\r\n\x1b[31m<red & bright>\x1b[0m\r\n")
+        wait_for(b"<red & bright>")
 
 with tempfile.TemporaryDirectory() as home, socket.socket() as listener:
+    logs = Path(home) / "transcripts"
     listener.bind(("127.0.0.1", 0))
     listener.listen()
     listener.settimeout(6)
@@ -97,12 +101,16 @@ with tempfile.TemporaryDirectory() as home, socket.socket() as listener:
                 assert not select.select([second], [], [], .1)[0]
                 key(b"\r")
                 assert second.recv(256) == b"north south\r\n"
-                check_argument_completion(listener, second)
+                check_argument_completion(listener, second, logs)
                 key(b"\x1b[21~")
                 wait_for(b"Confirm")
                 key(b"\x1b[B\r")
                 assert proc.wait(timeout=4) == 0
                 assert termios.tcgetattr(slave) == attrs
+                transcript, = logs.glob("*.html")
+                html = transcript.read_text(encoding="utf-8")
+                assert "&lt;red &amp; bright&gt;" in html
+                assert "\x1b" not in html
     finally:
         if proc.poll() is None:
             proc.kill()

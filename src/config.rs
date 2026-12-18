@@ -160,10 +160,15 @@ fn default_true() -> bool {
 
 #[derive(Default, Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct GlobalSettings {
-    #[serde(default)]
+    /// Legacy logging defaults used to load worlds that still reference them.
+    #[serde(default, skip_serializing_if = "is_default_logging")]
     pub logging: LoggingConfig,
     #[serde(default)]
     pub history: HistoryConfig,
+}
+
+fn is_default_logging(logging: &LoggingConfig) -> bool {
+    *logging == LoggingConfig::default()
 }
 
 fn default_username_prompt() -> String {
@@ -192,7 +197,7 @@ impl WorldProfile {
             password_prompt: default_password_prompt(),
             characters: Vec::new(),
             logging: LoggingConfig::default(),
-            inherit_logging: true,
+            inherit_logging: false,
         }
     }
 }
@@ -320,7 +325,20 @@ pub fn load_worlds(path: &Path) -> io::Result<Vec<WorldProfile>> {
     }
     let envelope: ConfigFile<Vec<WorldProfile>> = read_json(path)?;
     check_version(envelope.version, path)?;
-    Ok(envelope.data)
+    let mut worlds = envelope.data;
+    // Older worlds could inherit the global logging configuration. Resolve it
+    // when loading so subsequent world saves retain the existing behavior.
+    if worlds.iter().any(|world| world.inherit_logging) {
+        let settings_path = path.with_file_name("settings.json");
+        let logging = load_settings(&settings_path)?.logging;
+        for world in &mut worlds {
+            if world.inherit_logging {
+                world.logging = logging.clone();
+                world.inherit_logging = false;
+            }
+        }
+    }
+    Ok(worlds)
 }
 
 pub fn save_worlds(path: &Path, worlds: &[WorldProfile]) -> io::Result<()> {
@@ -530,6 +548,27 @@ mod tests {
         ));
         let _ = fs::remove_dir_all(&path);
         path
+    }
+
+    #[test]
+    fn legacy_global_logging_is_resolved_for_each_world() {
+        let root = test_directory("legacy-logging");
+        let store = ConfigStore::new(ConfigPaths::new(&root));
+        let mut inherited = WorldProfile::new("one", "One", "localhost", 1);
+        inherited.inherit_logging = true;
+        let mut explicit = WorldProfile::new("two", "Two", "localhost", 2);
+        explicit.logging.include_commands = true;
+        store.save_worlds(&[inherited, explicit.clone()]).unwrap();
+        let mut settings = GlobalSettings::default();
+        settings.logging.enabled = true;
+        store.save_settings(&settings).unwrap();
+        let worlds = store.load_worlds().unwrap();
+        assert!(worlds[0].logging.enabled);
+        assert!(!worlds[0].inherit_logging);
+        assert_eq!(worlds[1], explicit);
+        store.save_worlds(&worlds).unwrap();
+        assert_eq!(store.load_worlds().unwrap(), worlds);
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]

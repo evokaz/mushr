@@ -97,9 +97,7 @@ impl Form {
         if self.loaded_target.as_ref() == Some(&target) {
             return Ok(());
         }
-        if self.template.starts_with("settings logging ")
-            || self.template.starts_with("protocols ")
-        {
+        if self.template.starts_with("protocols ") {
             if target.is_empty() {
                 return Err("Choose a scope first".into());
             }
@@ -172,8 +170,6 @@ impl Form {
             " Blank username uses Name. Blank password keeps the saved password."
         } else if self.profile.is_some() {
             " ← → Cycle choices    Confirm saves changed fields only"
-        } else if self.settings.as_ref().is_some_and(|s| s.inherited) {
-            " Inherited settings • Editing a value creates an override"
         } else {
             " ← → Cycle choices    ? Optional    No quotes needed"
         }
@@ -181,19 +177,41 @@ impl Form {
 
     // Keep the command fields intact while navigating only the visible rows.
     fn visible_fields(&self) -> Vec<usize> {
-        if self.inherited_login.is_none() {
-            return (0..self.fields.len()).collect();
-        }
-        let mut rows = vec![0, 1, 8, 4];
-        match self.fields[4].1.text() {
-            "template" => rows.push(5),
-            "prompts" => rows.extend([6, 7]),
-            "inherit" if self.show_overrides => match self.inherited_login {
-                Some(LoginMode::Template) => rows.push(5),
-                Some(LoginMode::Prompts) => rows.extend([6, 7]),
+        let mut rows = if self.inherited_login.is_some() {
+            let mut rows = vec![0, 1, self.fields.len() - 1, 4];
+            match self.fields[4].1.text() {
+                "template" => rows.push(5),
+                "prompts" => rows.extend([6, 7]),
+                "inherit" if self.show_overrides => match self.inherited_login {
+                    Some(LoginMode::Template) => rows.push(5),
+                    Some(LoginMode::Prompts) => rows.extend([6, 7]),
+                    _ => {}
+                },
                 _ => {}
-            },
-            _ => {}
+            }
+            rows.extend(8..self.fields.len() - 1);
+            rows
+        } else {
+            (0..self.fields.len()).collect()
+        };
+        if let Some(position) = rows
+            .iter()
+            .position(|&i| self.fields[i].0 == "Log transcripts")
+            && self.fields[rows[position]].1.text() != "on"
+        {
+            rows.truncate(position + 1);
+        }
+        rows
+    }
+
+    // A heading occupies a display row without taking keyboard focus.
+    fn display_rows(&self) -> Vec<Option<usize>> {
+        let mut rows = Vec::new();
+        for (focus, index) in self.visible_fields().into_iter().enumerate() {
+            if self.fields[index].0 == "Log transcripts" {
+                rows.push(None);
+            }
+            rows.push(Some(focus));
         }
         rows
     }
@@ -208,7 +226,12 @@ impl Form {
     }
 
     fn start(&self, height: usize) -> usize {
-        (self.focus + 1).saturating_sub(height - 4)
+        let rows = self.display_rows();
+        let position = rows
+            .iter()
+            .position(|&row| row == Some(self.focus))
+            .unwrap_or(rows.len());
+        (position + 1).saturating_sub(height - 4)
     }
 
     fn cycle(&mut self, store: &ConfigStore, panes: Option<&Panes>, forward: bool) -> Result<bool> {
@@ -292,25 +315,43 @@ impl Form {
     fn key(&mut self, key: Key, height: usize) -> bool {
         let visible = self.visible_fields();
         let button = visible.len();
+        let last = button + usize::from(self.profile.is_some());
         match key {
-            Key::Action(a) if a == "enter" && self.focus == button => return true,
+            Key::Action(a) if a == "enter" && (button..=last).contains(&self.focus) => return true,
+            Key::Action(a) if matches!(a.as_str(), "left" | "right") && self.focus >= button => {
+                if last != button {
+                    self.focus = if self.focus == button { last } else { button };
+                }
+            }
             Key::Action(a) if matches!(a.as_str(), "enter" | "tab" | "down") => {
-                self.focus = (self.focus + 1) % (button + 1);
+                self.focus = (self.focus + 1) % (last + 1);
             }
             Key::Action(a) if a == "up" => {
-                self.focus = (self.focus + button) % (button + 1);
+                self.focus = if self.focus == 0 {
+                    button
+                } else {
+                    self.focus - 1
+                };
             }
             Key::Mouse(x, y, 0, false) if height >= 6 && (2..height - 2).contains(&y) => {
                 let index = self.start(height) + y - 2;
-                if index < button {
-                    self.focus = index;
-                } else if index == button && (2..13).contains(&x) {
-                    return true;
+                let rows = self.display_rows();
+                if let Some(Some(focus)) = rows.get(index) {
+                    self.focus = *focus;
+                } else if index == rows.len() {
+                    if (2..13).contains(&x) {
+                        self.focus = button;
+                        return true;
+                    }
+                    if self.profile.is_some() && (14..24).contains(&x) {
+                        self.focus = last;
+                        return true;
+                    }
                 }
             }
             _ if self.focus < button => {
                 let field = &mut self.fields[visible[self.focus]];
-                if field.0 != "Login method?" {
+                if !matches!(field.0, "Login method?" | "Log transcripts") {
                     edit(&mut field.1, key);
                 }
             }
@@ -319,11 +360,17 @@ impl Form {
         false
     }
 
-    pub(super) fn draw(&self, rows: &mut [String], width: usize) -> Option<(usize, usize)> {
+    pub(super) fn draw(
+        &self,
+        rows: &mut [String],
+        width: usize,
+        accent: &str,
+    ) -> Option<(usize, usize)> {
         let height = rows.len();
         let start = self.start(height);
         let mut cursor = None;
         let visible = self.visible_fields();
+        let display = self.display_rows();
         let label_width = visible
             .iter()
             .map(|&i| self.fields[i].0.width())
@@ -332,8 +379,15 @@ impl Form {
             .min(width / 2);
         for (y, row) in rows.iter_mut().enumerate().take(height - 2).skip(2) {
             let i = start + y - 2;
-            let selected = i == self.focus;
-            if let Some(&index) = visible.get(i) {
+            let selected =
+                display.get(i).copied().unwrap_or(Some(visible.len())) == Some(self.focus);
+            if let Some(None) = display.get(i) {
+                *row = format!("{accent}{}\x1b[0m", clip("  Logging", width));
+            } else if let Some(index) = display
+                .get(i)
+                .and_then(|focus| focus.and_then(|f| visible.get(f)))
+            {
+                let index = *index;
                 let (label, editor) = &self.fields[index];
                 let prefix = format!(
                     "{} {} │ ",
@@ -383,12 +437,21 @@ impl Form {
                     *row = line;
                 }
             } else {
-                let button = clip("  [ Confirm ]", width);
-                *row = if selected {
-                    format!("\x1b[7m{button}\x1b[0m")
+                let confirm = if self.focus == visible.len() {
+                    "\x1b[7m  [ Confirm ]\x1b[0m"
                 } else {
-                    button
+                    "  [ Confirm ]"
                 };
+                let delete = if self.profile.is_some() {
+                    if self.focus == visible.len() + 1 {
+                        "\x1b[7m [ Delete ]\x1b[0m"
+                    } else {
+                        " [ Delete ]"
+                    }
+                } else {
+                    ""
+                };
+                *row = format!("{confirm}{delete}");
                 break;
             }
         }
@@ -440,6 +503,32 @@ impl App {
         }
         let from = form.focus;
         let submit = form.key(key, height);
+        if submit
+            && let Some(profile) = &form.profile
+            && form.focus == form.visible_fields().len() + 1
+        {
+            let target = mushr::automation::parse_command(&profile.prefix)
+                .map_err(|error| error.to_string())?;
+            let (world_id, character_id) = match target.as_slice() {
+                [kind, action, world] if kind == "world" && action == "edit" => (world, None),
+                [kind, action, world, character] if kind == "character" && action == "edit" => {
+                    (world, Some(character))
+                }
+                _ => return Err("Invalid profile target".into()),
+            };
+            let target = self.saved_profile(world_id, character_id.map(String::as_str))?;
+            if let Some(character) = &target.character {
+                self.profile_form(
+                    "Delete character",
+                    "character delete <world> <character>",
+                    &target.world,
+                    Some(character),
+                )?;
+            } else {
+                self.profile_form("Delete world", "world delete <world>", &target.world, None)?;
+            }
+            return Ok(());
+        }
         if submit || from != form.focus {
             form.mask_password();
         }

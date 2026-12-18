@@ -53,7 +53,7 @@ with tempfile.TemporaryDirectory() as home:
         key(b"\x1b[D")  # Return to sidebar
         time.sleep(0.15)
         key(b"\x1b[B")  # Settings
-        wait_for(b"Bind shortcut", b"Logging settings", b"History settings")
+        wait_for(b"Bind shortcut", b"History settings")
         key(b"\x1b[C")  # First action in Settings
         time.sleep(0.15)
         key(b"\x1b[B\x1b[B\x1b[B\r")
@@ -73,13 +73,17 @@ with tempfile.TemporaryDirectory() as home:
         key(b"\x1b[A\r")
         wait_for(b"Menu Town", b"List worlds")
         key(b"e")
-        wait_for(b"menu.example", b"4201")
-        key(b" II\x1b[A\r")
+        wait_for(b"menu.example", b"4201", b"Logging")
+        key(b" II" + b"\t" * 8 + b"\x1b[C")
+        wait_for(b"Directory", b"Filename")
+        key(b"\t" * 7 + b"\r")
         wait_for(b"world updated: menu-town")
         time.sleep(0.15)
-        key(b"\x1b[B\x1b[B\x1b[B\r")  # Delete world
-        wait_for(b"Select world", b"Menu Town II")
-        key(b"\r")
+        key(b"\r")  # Reopen List worlds
+        wait_for(b"List worlds", b"Menu Town II")
+        key(b"e")
+        wait_for(b"Edit world", b"[ Delete ]")
+        key(b"\x1b[A\x1b[C\r")  # Wrap to Confirm, then select Delete
         wait_for(b"Delete Menu Town II?", b"Cancel", b"Confirm delete")
         key(b"\x1b[B\r")  # Confirm delete
         wait_for(b"world deleted: menu-town")

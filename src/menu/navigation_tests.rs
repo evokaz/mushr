@@ -51,9 +51,7 @@ fn profile_actions_return_to_refreshed_worlds_dashboard() {
     let edit = open_form(&mut app, "Edit world");
     app.key(action("enter")).unwrap(); // Select Town
     app.key(Key::Paste(" II".into())).unwrap();
-    for _ in 0..8 {
-        app.key(action("tab")).unwrap();
-    }
+    app.key(action("up")).unwrap();
     app.key(action("enter")).unwrap();
     assert_return(&app, edit);
     assert!(
@@ -93,15 +91,30 @@ fn profile_actions_return_to_refreshed_worlds_dashboard() {
         "Alice II"
     );
 
-    let delete_character = open_form(&mut app, "Delete character");
+    let delete_character = open_form(&mut app, "List worlds");
+    app.key(action("down")).unwrap();
+    app.key(Key::Text('e')).unwrap();
+    app.key(action("up")).unwrap();
+    app.key(action("right")).unwrap();
     app.key(action("enter")).unwrap();
+    assert_eq!(
+        app.overlay.as_ref().unwrap().title,
+        "Delete Town II / Alice II?"
+    );
+    app.key(action("enter")).unwrap(); // Cancel returns to the edit form.
+    assert!(app.overlay.as_ref().unwrap().fields.is_some());
+    app.key(action("up")).unwrap();
+    app.key(action("right")).unwrap();
     app.key(action("enter")).unwrap();
     app.key(action("down")).unwrap();
     app.key(action("enter")).unwrap();
     assert_return(&app, delete_character);
     assert!(app.store.load_worlds().unwrap()[0].characters.is_empty());
 
-    let delete_world = open_form(&mut app, "Delete world");
+    let delete_world = open_form(&mut app, "Edit world");
+    app.key(action("enter")).unwrap();
+    app.key(action("up")).unwrap();
+    app.key(action("right")).unwrap();
     app.key(action("enter")).unwrap();
     app.key(action("down")).unwrap();
     app.key(action("enter")).unwrap();
@@ -197,16 +210,6 @@ fn list_worlds_shows_world_tree_including_empty_worlds() {
     app.key(action("esc")).unwrap();
     assert_eq!(app.overlay.as_ref().unwrap().title, "Worlds");
 
-    open_form(&mut app, "List characters");
-    let rows: Vec<_> = app
-        .overlay
-        .as_ref()
-        .unwrap()
-        .items
-        .iter()
-        .map(|(label, _)| label.as_str())
-        .collect();
-    assert_eq!(rows, ["Alpha / Hero", "Alpha / Mage", "Gamma / Hero"]);
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -246,9 +249,7 @@ fn list_worlds_edit_key_opens_selected_world() {
     app.key(Key::Text('e')).unwrap();
     assert!(app.overlay.as_ref().unwrap().fields.is_some());
     app.key(Key::Paste(" II".into())).unwrap();
-    for _ in 0..8 {
-        app.key(action("tab")).unwrap();
-    }
+    app.key(action("up")).unwrap();
     app.key(action("enter")).unwrap();
     assert_eq!(app.store.load_worlds().unwrap()[0].name, "Alpha II");
     std::fs::remove_dir_all(root).unwrap();
@@ -346,15 +347,7 @@ fn profile_actions_live_in_worlds_and_configuration_in_settings() {
     let (mut app, _rx, root) = test_app();
     app.menu("Worlds");
     let items = &app.overlay.as_ref().unwrap().items;
-    let profile_actions = [
-        "List worlds",
-        "Add world",
-        "Edit world",
-        "Delete world",
-        "List characters",
-        "Add character",
-        "Delete character",
-    ];
+    let profile_actions = ["List worlds", "Add world", "Edit world", "Add character"];
     for label in profile_actions {
         assert!(
             items
@@ -368,7 +361,13 @@ fn profile_actions_live_in_worlds_and_configuration_in_settings() {
             .iter()
             .any(|(name, _)| name == "Set character password")
     );
-    for label in ["Edit character", "History settings"] {
+    for label in [
+        "Edit character",
+        "History settings",
+        "Delete world",
+        "List characters",
+        "Delete character",
+    ] {
         assert!(!items.iter().any(|(name, _)| name == label), "{label}");
     }
 
@@ -380,14 +379,13 @@ fn profile_actions_live_in_worlds_and_configuration_in_settings() {
         "Keyboard shortcuts",
         "Bind shortcut",
         "Show settings",
-        "Logging settings",
         "History settings",
     ] {
         assert!(items.iter().any(|(name, _)| name == label), "{label}");
     }
     for label in profile_actions
         .into_iter()
-        .chain(["Set character password"])
+        .chain(["Set character password", "Logging settings"])
     {
         assert!(!items.iter().any(|(name, _)| name == label), "{label}");
     }

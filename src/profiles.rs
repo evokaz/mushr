@@ -44,10 +44,6 @@ pub const MENU: &[(&str, &str)] = &[
         "settings show <* or world or world/character>",
     ),
     (
-        "Logging settings",
-        "settings logging <* or world or world/character> enabled=on|off [directory=path filename=pattern rotation=daily|connection] or inherit",
-    ),
-    (
         "History settings",
         "settings history <limit=number> [persist=on|off]",
     ),
@@ -465,7 +461,7 @@ fn manage_character(
                 login: Default::default(),
                 logging: None,
             };
-            apply_character_fields(&mut character, &args[5..])?;
+            apply_character_fields(&mut character, &existing.logging, &args[5..])?;
             let mut world = existing;
             world.characters.push(character.clone());
             save_character(store, &mut catalog, world, &character.id, password)?;
@@ -479,6 +475,7 @@ fn manage_character(
             let Some(mut world) = catalog.get(world_id).cloned() else {
                 return Err(format!("world not found: {world_id}"));
             };
+            let world_logging = world.logging.clone();
             let Some(character) = world
                 .characters
                 .iter_mut()
@@ -486,7 +483,7 @@ fn manage_character(
             else {
                 return Err(format!("character not found: {}/{}", world_id, args[2]));
             };
-            apply_character_fields(character, &args[3..])?;
+            apply_character_fields(character, &world_logging, &args[3..])?;
             save_character(store, &mut catalog, world, &args[2], password)?;
             Ok(format!("character updated: {}/{}", world_id, args[2]))
         }
@@ -534,28 +531,28 @@ fn show_settings(store: &ConfigStore, args: &[String]) -> Result<String, String>
         return Err("usage: settings show <world>".into());
     };
     let defaults = store.load_settings().map_err(|e| e.to_string())?;
-    let mut logging = defaults.logging;
     let history = defaults.history;
-    if id != "*" {
-        let (name, ch) = id
-            .split_once('/')
-            .map_or((id.as_str(), None), |(n, c)| (n, Some(c)));
-        let catalog = load_catalog(store)?;
-        let world = catalog.get(name).ok_or("Unknown world")?;
-        if !world.inherit_logging {
-            logging = world.logging.clone()
-        }
-        if let Some(ch) = ch {
-            let character = world
-                .characters
-                .iter()
-                .find(|c| c.id == ch)
-                .ok_or("Unknown character")?;
-            if let Some(l) = &character.logging {
-                logging = l.clone()
-            }
-        }
+    if id == "*" {
+        return Ok(format!(
+            "*\nhistory_limit={} history_persist={}",
+            history.limit, history.persist
+        ));
     }
+    let (name, ch) = id
+        .split_once('/')
+        .map_or((id.as_str(), None), |(n, c)| (n, Some(c)));
+    let catalog = load_catalog(store)?;
+    let world = catalog.get(name).ok_or("Unknown world")?;
+    let logging = if let Some(ch) = ch {
+        let character = world
+            .characters
+            .iter()
+            .find(|c| c.id == ch)
+            .ok_or("Unknown character")?;
+        character.logging.as_ref().unwrap_or(&world.logging)
+    } else {
+        &world.logging
+    };
     Ok(format!(
         "{id}\nlogging={} timestamps={} commands={} ansi={} rotation={:?}\ndirectory={} filename={}\nhistory_limit={} history_persist={}",
         logging.enabled,
@@ -594,79 +591,7 @@ fn manage_settings(store: &ConfigStore, args: &[String]) -> Result<String, Strin
             store.save_settings(&global).map_err(|e| e.to_string())?;
             Ok("Saved global history settings. Applies on connection.".into())
         }
-        Some("logging") if args.len() >= 3 => {
-            let target = &args[1];
-            let inherit = args[2..] == ["inherit"];
-            let mut global = store.load_settings().map_err(|e| e.to_string())?;
-            let mut catalog = load_catalog(store)?;
-            let (id, character) = target
-                .split_once('/')
-                .map_or((target.as_str(), None), |(w, c)| (w, Some(c)));
-            let mut world = if id == "*" {
-                WorldProfile::new("*", "Defaults", "localhost", 1)
-            } else {
-                catalog.get(id).cloned().ok_or("Unknown world")?
-            };
-            let mut settings = world.clone();
-            if world.inherit_logging {
-                settings.logging = global.logging.clone()
-            }
-            let ch = if let Some(c) = character {
-                Some(
-                    world
-                        .characters
-                        .iter_mut()
-                        .find(|p| p.id == c)
-                        .ok_or("Unknown character")?,
-                )
-            } else {
-                None
-            };
-            if let Some(logging) = ch.as_ref().and_then(|c| c.logging.as_ref()) {
-                settings.logging = logging.clone();
-            }
-            if !inherit {
-                for field in &args[2..] {
-                    let k = field.split('=').next().unwrap_or_default();
-                    if !matches!(
-                        k,
-                        "enabled"
-                            | "logging"
-                            | "timestamps"
-                            | "commands"
-                            | "ansi"
-                            | "filename"
-                            | "directory"
-                            | "rotation"
-                    ) {
-                        return Err(format!("Invalid {} option {k}", args[0]));
-                    }
-                }
-                settings = apply_world_fields(settings, &args[2..])?;
-            }
-            if id == "*" {
-                global.logging = if inherit {
-                    Default::default()
-                } else {
-                    settings.logging
-                };
-                store.save_settings(&global).map_err(|e| e.to_string())?;
-            } else {
-                if let Some(c) = ch {
-                    c.logging = (!inherit).then_some(settings.logging)
-                } else {
-                    world.logging = settings.logging;
-                    world.inherit_logging = inherit
-                }
-                catalog.replace(world).map_err(catalog_error)?;
-                save_catalog(store, &catalog)?;
-            }
-            Ok(format!(
-                "Saved {} for {target}. Applies on connection.",
-                args[0]
-            ))
-        }
-        _ => Err("usage: settings show|logging|history ...".into()),
+        _ => Err("usage: settings show|history ...".into()),
     }
 }
 
@@ -693,33 +618,44 @@ fn apply_world_fields(mut world: WorldProfile, fields: &[String]) -> Result<Worl
             "template" => world.connect_template = (!value.is_empty()).then(|| value.to_owned()),
             "username-prompt" => world.username_prompt = value.to_owned(),
             "password-prompt" => world.password_prompt = value.to_owned(),
-            "directory" => world.logging.directory = (!value.is_empty()).then(|| value.to_owned()),
-            "filename" => world.logging.filename = (!value.is_empty()).then(|| value.to_owned()),
-            "rotation" => {
-                world.logging.rotation = match value {
-                    "daily" => crate::config::LogRotation::Daily,
-                    "connection" => crate::config::LogRotation::PerConnection,
-                    _ => return Err("Use daily or connection".into()),
-                }
-            }
-            "logging" => world.logging.enabled = parse_bool(value)?,
-            "enabled" => world.logging.enabled = parse_bool(value)?,
-            "timestamps" => world.logging.timestamps = parse_bool(value)?,
-            "commands" => world.logging.include_commands = parse_bool(value)?,
-            "ansi" => world.logging.preserve_ansi = parse_bool(value)?,
-            _ => return Err(format!("unknown world field: {key}")),
-        }
-        match key {
             "logging" | "enabled" | "timestamps" | "commands" | "ansi" | "directory"
-            | "filename" | "rotation" => world.inherit_logging = false,
-            _ => {}
+            | "filename" | "rotation" => {
+                apply_logging_field(&mut world.logging, key, value)?;
+                world.inherit_logging = false;
+            }
+            _ => return Err(format!("unknown world field: {key}")),
         }
     }
     Ok(world)
 }
 
+fn apply_logging_field(
+    logging: &mut crate::config::LoggingConfig,
+    key: &str,
+    value: &str,
+) -> Result<(), String> {
+    match key {
+        "logging" | "enabled" => logging.enabled = parse_bool(value)?,
+        "timestamps" => logging.timestamps = parse_bool(value)?,
+        "commands" => logging.include_commands = parse_bool(value)?,
+        "ansi" => logging.preserve_ansi = parse_bool(value)?,
+        "directory" => logging.directory = (!value.is_empty()).then(|| value.to_owned()),
+        "filename" => logging.filename = (!value.is_empty()).then(|| value.to_owned()),
+        "rotation" => {
+            logging.rotation = match value {
+                "daily" => crate::config::LogRotation::Daily,
+                "connection" => crate::config::LogRotation::PerConnection,
+                _ => return Err("Use daily or connection".into()),
+            };
+        }
+        _ => return Err(format!("unknown logging field: {key}")),
+    }
+    Ok(())
+}
+
 fn apply_character_fields(
     character: &mut CharacterProfile,
+    world_logging: &crate::config::LoggingConfig,
     fields: &[String],
 ) -> Result<(), String> {
     for field in fields {
@@ -743,6 +679,17 @@ fn apply_character_fields(
                 character.login.password_prompt = (!value.is_empty()).then(|| value.to_owned())
             }
             "auto" | "auto-login" => character.auto_login = parse_bool(value)?,
+            "logging" | "enabled" | "timestamps" | "commands" | "ansi" | "directory"
+            | "filename" | "rotation" => {
+                if key == "logging" && value == "inherit" {
+                    character.logging = None;
+                } else {
+                    let logging = character
+                        .logging
+                        .get_or_insert_with(|| world_logging.clone());
+                    apply_logging_field(logging, key, value)?;
+                }
+            }
             "credential" => {
                 character.credential_key = (!value.is_empty()).then(|| value.to_owned())
             }
@@ -1288,8 +1235,8 @@ mod tests {
             "world add a A localhost 4000",
             "character add a bob Bob Bob",
             "settings history limit=100",
-            "settings logging * enabled=on",
-            "settings logging a/bob enabled=off",
+            "world edit a logging=on",
+            "character edit a bob logging=off",
         ] {
             manage(&store, cmd).unwrap();
         }

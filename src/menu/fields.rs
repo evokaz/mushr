@@ -33,6 +33,13 @@ fn spec(cmd: &str) -> Option<(&'static str, Vec<Spec>)> {
                 keyed("Template?", "template"),
                 keyed("Username prompt?", "username-prompt"),
                 keyed("Password prompt?", "password-prompt"),
+                keyed("Log transcripts", "logging"),
+                keyed("Directory?", "directory"),
+                keyed("Filename?", "filename"),
+                keyed("Rotation (daily or connection)?", "rotation"),
+                keyed("Timestamps (on or off)?", "timestamps"),
+                keyed("Commands (on or off)?", "commands"),
+                keyed("Color (on or off)?", "ansi"),
             ],
         ),
         "character add <world> <name> <username> [auto=true] [credential=<key>]" => (
@@ -62,33 +69,22 @@ fn spec(cmd: &str) -> Option<(&'static str, Vec<Spec>)> {
                 keyed("Template?", "template"),
                 keyed("Username prompt?", "username-prompt"),
                 keyed("Password prompt?", "password-prompt"),
+                keyed("Log transcripts", "logging"),
+                keyed("Directory?", "directory"),
+                keyed("Filename?", "filename"),
+                keyed("Rotation (daily or connection)?", "rotation"),
+                keyed("Timestamps (on or off)?", "timestamps"),
+                keyed("Commands (on or off)?", "commands"),
+                keyed("Color (on or off)?", "ansi"),
             ],
         ),
-        "settings logging <* or world or world/character> enabled=on|off [directory=path filename=pattern rotation=daily|connection] or inherit" => {
-            (
-                "settings logging",
-                vec![
-                    positional("Scope (*, world or world/character)"),
-                    keyed("Enabled (on or off)?", "enabled"),
-                    keyed("Directory?", "directory"),
-                    keyed("Filename?", "filename"),
-                    keyed("Rotation (daily or connection)?", "rotation"),
-                    keyed("Timestamps (on or off)?", "timestamps"),
-                    keyed("Commands (on or off)?", "commands"),
-                    keyed("ANSI (on or off)?", "ansi"),
-                    keyed("Inherit (on)?", "@inherit"),
-                ],
-            )
-        }
-        "settings history <limit=number> [persist=on|off]" => {
-            (
-                "settings history",
-                vec![
-                    keyed("Limit?", "limit"),
-                    keyed("Persist (on or off)?", "persist"),
-                ],
-            )
-        }
+        "settings history <limit=number> [persist=on|off]" => (
+            "settings history",
+            vec![
+                keyed("Limit?", "limit"),
+                keyed("Persist (on or off)?", "persist"),
+            ],
+        ),
         _ if cmd.starts_with("settings show ") => (
             "settings show",
             vec![positional("Scope (*, world or world/character)")],
@@ -142,7 +138,8 @@ pub(super) fn choices(template: &str, label: &str) -> Option<&'static [&'static 
         }
         "Auto login (true or false)?" => &["", "true", "false"],
         "Rotation (daily or connection)?" => &["daily", "connection"],
-        "Inherit (on)?" => &["", "on"],
+        "Log transcripts" if template.starts_with("character edit ") => &["inherit", "off", "on"],
+        "Log transcripts" => &["off", "on"],
         "Type (literal or regex)" => &["literal", "regex"],
         "Direction (h or v)" => &["h", "v"],
         "Case (sensitive or insensitive)" => &["sensitive", "insensitive"],
@@ -237,24 +234,6 @@ pub(super) fn command(cmd: &str, values: &[&str]) -> Result<String, String> {
         };
         return Ok(format!("quick {scheme}{host}:{port}"));
     }
-    if prefix.starts_with("settings ") && fields.last().is_some_and(|f| f.1 == "@inherit") {
-        if values.len() != fields.len() {
-            return Err("Incorrect number of fields".into());
-        }
-        if !values[values.len() - 1].is_empty() {
-            if values[values.len() - 1] != "on"
-                || values[1..values.len() - 1].iter().any(|v| !v.is_empty())
-            {
-                return Err("Use inherit on by itself".into());
-            }
-            return build(
-                prefix,
-                2,
-                &[fields[0], ("Inherit", "", false)],
-                &[values[0], "inherit"],
-            );
-        }
-    }
     if prefix == "trigger add" {
         if values.len() != 4 {
             return Err("Incorrect number of fields".into());
@@ -328,23 +307,10 @@ mod tests {
     }
 
     #[test]
-    fn quick_and_inherit_and_trigger() {
+    fn quick_and_trigger() {
         assert_eq!(
             command("quick <host:port>", &["::1", "4201", "tls"]).unwrap(),
             "quick tls://[::1]:4201"
-        );
-        let logging = crate::profiles::MENU
-            .iter()
-            .find(|(label, _)| *label == "Logging settings")
-            .unwrap()
-            .1;
-        let mut values = vec![""; labels(logging).len()];
-        values[0] = "home";
-        let last = values.len() - 1;
-        values[last] = "on";
-        assert_eq!(
-            command(logging, &values).unwrap(),
-            "settings logging home inherit"
         );
         let trigger = "trigger add <name> literal|regex <pattern> [actions]";
         let result = command(
@@ -431,6 +397,13 @@ mod tests {
                 "A \"quoted\" name",
                 "",
                 "true",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
                 "",
                 "",
                 "",

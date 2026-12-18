@@ -5,7 +5,7 @@ contain character entries that select a username and optional automatic login
 flow. Passwords are kept in the separate `credentials.json` file and are never
 written into a world profile.
 
-Open **Worlds** (F3) and choose **List worlds** to browse the world and character tree. Press Enter on a world or character to connect. Press `e` to edit the selected entry. Open **Settings** (F2 → Settings) to configure logging, history and connection protocols. Use Tab or the Up and Down keys to move between form fields. Enter names with spaces directly and select **Confirm** to apply. The examples below show command syntax. When typing slash commands, enclose names containing spaces in double quotes.
+Open **Worlds** (F3) and choose **List worlds** to browse the world and character tree. Press Enter on a world or character to connect. Press `e` to edit the selected entry. Open **Settings** (F2 → Settings) to configure history and connection protocols. Use Tab or the Up and Down keys to move between form fields. Enter names with spaces directly and select **Confirm** to apply. The examples below show command syntax. When typing slash commands, enclose names containing spaces in double quotes.
 
 In **Add world**, only Name, Host, and Port are required. You can set Login to **template** and enter a connection template, or choose **prompts** and enter the text the server displays for the username and password. Blank fields keep their defaults, including manual login and the prompt strings `name` and `password`.
 
@@ -15,9 +15,9 @@ Choose **Add character** or type `/character add`, select a saved world, then en
 
 ## Editing and deleting profiles
 
-Press `e` in **List worlds** to edit the selected world or character, or use `/world edit` and `/character edit` to select entries through the command forms. Choose **Delete world** or **Delete character** to remove a profile. Edit forms show the current values. **Confirm** saves only your changes. Escape discards the draft and returns to the picker. Deletion starts with **Cancel** selected.
+Press `e` in **List worlds** to edit the selected world or character, or use `/world edit` and `/character edit` to select entries through the command forms. Edit forms show the current values. **Confirm** saves only your changes. Escape discards the draft and returns to the picker. Use **Delete** in the edit form to remove that entry. The deletion prompt opens with **Cancel** selected.
 
-In logging and protocol forms, use Left and Right to select a scope or type it and press Tab. The fields show the settings in effect for that scope. Switching scopes replaces the draft. Confirming unchanged values preserves inheritance.
+In the protocol form, use Left and Right to select a world or type its name and press Tab. Switching worlds replaces the draft.
 
 ## World commands
 
@@ -61,26 +61,34 @@ Plain TCP sends credentials without encryption.
 
 For example, `/character edit Home Hero auto=true login=template` selects template login for Hero alone. Character commands also accept `template=`, `username-prompt=` and `password-prompt=`. Clear an override with an empty value. Use `login=inherit` to follow the world's method again.
 
-## Settings
+## Logging
 
-The logging form accepts a target of `*` for defaults, a world name or
-`world/character`. A character inherits its world settings and each new world
-inherits global defaults. Changes take effect on the next connection. The first
-override copies the inherited group of logging settings. Use
-`inherit` to return that group to its parent.
+Use the **Logging** section in **Edit world** or **Edit character** to configure
+transcripts. Logging starts off for new worlds. Characters inherit their world's
+logging by default. Switch a character to **on** or **off** to override it, or
+choose **inherit** to follow the world's settings again. Changes take effect on
+the next connection. Existing worlds that used global logging defaults keep
+those settings when they move to per-world logging.
 
 ```text
+world edit ares logging=on timestamps=on commands=off ansi=off
+character edit ares hero logging=on ansi=on "directory=My logs" filename="{world}-{character}" rotation=daily
+character edit ares hero logging=inherit
 settings show ares/hero
-settings logging * enabled=off
-settings logging ares enabled=on timestamps=on commands=off ansi=off
-settings logging ares/hero directory="My logs" filename="{world}-{character}" rotation=daily
-settings logging ares/hero inherit
+```
+
+The `connection` rotation creates a fresh log on each connection. The `daily`
+rotation appends to a dated file and rolls over at midnight UTC. Without a custom
+directory the client uses its own logs folder. Plain transcripts use `.log`.
+Turn on **Color** to write an `.html` transcript. Open it in a browser to see the
+colors and toggle the visibility of colors and recorded timestamps independently.
+
+## History settings
+
+```text
 settings history limit=500 persist=on
 ```
 
-History settings apply globally. Each connection keeps its own history of up to 10,000 commands by default. You can change the limit to any positive integer. Persistence is off by default.
-
-Logging starts disabled. The `connection` rotation
-creates a fresh log on each connection. The `daily` rotation appends to a
-dated file and rolls over at midnight UTC. Without a custom directory the
-client uses its own logs folder. Persistent history saves on session close.
+History settings apply globally. Each connection keeps its own history of up to
+10,000 commands by default. You can change the limit to any positive integer.
+Persistence is off by default. Persistent history saves on session close.

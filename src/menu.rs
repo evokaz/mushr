@@ -127,6 +127,12 @@ impl App {
             .iter()
             .filter(|(_, template)| !template.starts_with("character password "))
             .filter(|(label, _)| {
+                !matches!(
+                    *label,
+                    "List characters" | "Delete world" | "Delete character"
+                )
+            })
+            .filter(|(label, _)| {
                 name != "Worlds" || !matches!(*label, "Edit character" | "History settings")
             })
             .filter(|(_, template)| name != "Settings" || template.starts_with("settings "))
@@ -1233,7 +1239,7 @@ impl App {
                 status = "/commands  Search commands     F1  Shortcuts     F2  Menu".into();
             } else if let Some(form) = &o.fields {
                 rows[1] = format!("{accent}{}\x1b[0m", clip(&format!("  {}", o.title), w));
-                cursor = form.draw(&mut rows, w);
+                cursor = form.draw(&mut rows, w, &accent);
                 status = form.hint(&self.controls);
             } else if o.dashboard {
                 self.draw_dashboard(o, &mut rows, &accent);
@@ -1571,7 +1577,7 @@ mod tests {
         assert!(app.frame().0.join("\n").contains("saved_secret"));
         press(&mut app, b"\x03\r");
         assert!(!app.frame().0.join("\n").contains("saved_secret"));
-        press(&mut app, b"\x1b[23~\t\t\r");
+        press(&mut app, b"\x1b[23~\t\t\t\r");
         assert_eq!(app.notice, "No changes");
         assert_eq!(
             app.store.load_credentials().unwrap().credentials["home/hero"].password,
@@ -1604,9 +1610,12 @@ mod tests {
             app.key(Key::Paste(password.into())).unwrap();
             let screen = app.frame().0.join("\n");
             assert!(screen.contains("Password") && !screen.contains(password));
-            for key in ["tab", "tab", "enter"] {
-                app.key(action(key)).unwrap();
+            app.key(action("tab")).unwrap(); // Login method
+            if password != secret {
+                app.key(action("tab")).unwrap(); // Logging
             }
+            app.key(action("tab")).unwrap(); // Confirm
+            app.key(action("enter")).unwrap();
             assert_eq!(
                 app.overlay.as_ref().unwrap().title,
                 "Save plaintext password on disk?"
@@ -1850,7 +1859,7 @@ mod tests {
         let screen = app.frame().0.join("\n");
         assert!(screen.contains("Al") && screen.contains("inherit (prompts)"));
         assert!(!screen.contains("Credential key") && !screen.contains("Auto login"));
-        for key in ["down", "down", "down", "left", "down", "enter"] {
+        for key in ["down", "down", "down", "left", "down", "down", "enter"] {
             app.key(action(key)).unwrap();
         }
         expected.characters[0].auto_login = false;

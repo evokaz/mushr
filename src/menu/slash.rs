@@ -280,7 +280,6 @@ pub(super) fn password(line: &str) -> bool {
 fn required(template: &str) -> usize {
     match name(template) {
         "trigger add" => 4,
-        "settings logging" => 2,
         "settings history" => 1,
         _ => template.split('[').next().unwrap().matches('<').count(),
     }
@@ -447,7 +446,7 @@ impl App {
                     self.run_form(template, args)?;
                 }
             }
-            "settings logging" | "protocols" => {
+            "protocols" => {
                 let parts = parse_command(args).map_err(|e| e.to_string())?;
                 if parts.len() <= 1 {
                     let mut form = form::Form::for_app(template, self);
