@@ -11,9 +11,11 @@ Press F1 to see current bindings. Open F2 → Settings to bind, unbind or reset 
 | Alt+1 through Alt+9 | Switch connections |
 | Up, Down | Recall previous or newer commands |
 | Left, Right, Home, End | Move within input |
-| Ctrl+Left, Ctrl+Right | Move by word |
+| Ctrl+Left, Ctrl+Right | Switch to the previous or next connection in tab order, wrapping at either end |
 | Page Up, Page Down, Ctrl+End | Scroll output or return to live output |
 | Ctrl+C | Open the quit prompt. Press Ctrl+C again to confirm or Esc to cancel. |
+
+To customize Ctrl+Left and Ctrl+Right, use the key names `ctrl-left` and `ctrl-right`. To move by word in the editor, bind the `wordleft` and `wordright` actions to your preferred keys.
 
 Key names include `f1` through `f12`, `alt-a` through `alt-z`, `alt-0` through `alt-9` and `ctrl-a` through `ctrl-z`. Ctrl+H, Ctrl+I, Ctrl+J and Ctrl+M share terminal codes with Backspace, Tab and Enter. Some terminals reserve additional shortcuts. Use the names in Help for navigation keys and action names.
 

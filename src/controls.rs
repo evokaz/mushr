@@ -64,8 +64,8 @@ fn default_bindings() -> BTreeMap<String, String> {
         ("pageup", "pageup"),
         ("pagedown", "pagedown"),
         ("live", "live"),
-        ("wordleft", "wordleft"),
-        ("wordright", "wordright"),
+        ("ctrl-left", "prev"),
+        ("ctrl-right", "next"),
         ("ctrl-c", "interrupt"),
         ("alt-1", "select1"),
         ("alt-2", "select2"),
@@ -144,8 +144,25 @@ impl Controls {
             },
             Err(error) => return Err(format!("could not read {}: {error}", path.display())),
         };
+        let mut saved_bindings = file.bindings;
+        // Older versions named the Ctrl-arrow keys after their editing actions.
+        // Preserve custom actions and leave unbound keys absent.
+        for (old, key, new_action) in [
+            ("wordleft", "ctrl-left", "prev"),
+            ("wordright", "ctrl-right", "next"),
+        ] {
+            if let Some(action) = saved_bindings.remove(old) {
+                saved_bindings.entry(key.into()).or_insert_with(|| {
+                    if action == old {
+                        new_action.into()
+                    } else {
+                        action
+                    }
+                });
+            }
+        }
         let mut bindings = BTreeMap::new();
-        for (key, action) in file.bindings {
+        for (key, action) in saved_bindings {
             if !valid_key_name(&key) {
                 return Err(format!("invalid key binding name: {key}"));
             }
@@ -401,8 +418,8 @@ fn decode_escape(bytes: &[u8], timeout: bool) -> Decode {
         (b"\x1b[5~", "pageup"),
         (b"\x1b[6~", "pagedown"),
         (b"\x1b[1;5F", "live"),
-        (b"\x1b[1;5D", "wordleft"),
-        (b"\x1b[1;5C", "wordright"),
+        (b"\x1b[1;5D", "ctrl-left"),
+        (b"\x1b[1;5C", "ctrl-right"),
     ];
     for (sequence, token) in sequences {
         if !timeout && sequence.starts_with(bytes) && bytes.len() < sequence.len() {

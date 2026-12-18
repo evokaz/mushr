@@ -1,6 +1,34 @@
 use super::tests::{action, test_app};
 use super::*;
 
+#[test]
+fn control_arrows_switch_connections_in_tab_order() {
+    let (mut app, _rx, root) = test_app();
+    for port in [1, 2, 3] {
+        app.quick(&format!("127.0.0.1:{port}")).unwrap();
+    }
+    assert_eq!(app.active, 2);
+
+    // Terminal input can arrive one byte at a time.
+    for byte in b"\x1b[1;5D" {
+        let keys = app.controls.feed(&[*byte], false);
+        app.keys(keys);
+    }
+    assert_eq!(app.active, 1);
+    for (sequence, expected) in [
+        (b"\x1b[1;5D".as_slice(), 0),
+        (b"\x1b[1;5D".as_slice(), 2),
+        (b"\x1b[1;5C".as_slice(), 0),
+        (b"\x1b[1;5C".as_slice(), 1),
+        (b"\x1b[1;5C".as_slice(), 2),
+    ] {
+        let keys = app.controls.feed(sequence, false);
+        app.keys(keys);
+        assert_eq!(app.active, expected);
+    }
+    let _ = std::fs::remove_dir_all(root);
+}
+
 fn open_form(app: &mut App, name: &str) -> String {
     let o = app.overlay.as_mut().expect("menu remains open");
     let index = o.items.iter().position(|(label, _)| label == name).unwrap();
