@@ -34,6 +34,7 @@ pub(super) struct Overlay {
     form: Option<&'static str>,
     fields: Option<form::Form>,
     history: bool,
+    command_split: bool,
     dashboard: bool,
     sidebar: bool,
     shortcuts: Option<shortcuts::Editor>,
@@ -277,6 +278,7 @@ impl App {
             form: None,
             fields: None,
             history: false,
+            command_split: false,
             dashboard: false,
             sidebar: false,
             shortcuts: None,
@@ -844,6 +846,7 @@ impl App {
                     .map(|s| (s.into(), Choice::Recall(s.into())))
                     .collect();
                 self.overlay("Command history", items);
+                self.overlay.as_mut().unwrap().command_split = true;
                 self.overlay.as_mut().unwrap().history = true
             }
             "prev" if n > 0 => self.switch((self.active + n - 1) % n),
@@ -918,7 +921,20 @@ impl App {
         }
         self.editor().reset_escape();
         let h = self.size.1 as usize;
-        let count = h.saturating_sub(5).max(1);
+        let split = self.command_split();
+        let compact = split.is_none() && self.overlay.as_ref().is_some_and(|o| o.command_split);
+        let count = if compact {
+            self.output_size().1.saturating_sub(1).max(1) as usize
+        } else {
+            split
+                .as_ref()
+                .map_or(h.saturating_sub(5).max(1), |r| r.height as usize - 1)
+        };
+        let first = if compact && self.output_size().1 == 1 {
+            1
+        } else {
+            split.as_ref().map_or(2, |r| r.y as usize + 2)
+        };
         if self.input_divider_drag.is_some() {
             match key {
                 Key::Mouse(_, y, b, release) => {
@@ -1116,18 +1132,26 @@ impl App {
                         _ => (o.index + 1) % n,
                     }
                 }
-                Key::Mouse(_, y, b, false) if n > 0 => match b {
-                    64 => o.index = o.index.saturating_sub(1),
-                    65 => o.index = (o.index + 1).min(n - 1),
-                    0 if *y >= 2 && *y < count + 2 => {
-                        let i = o.offset(count) + y - 2;
-                        if i < n {
-                            o.index = i;
-                            select = true
+                Key::Mouse(x, y, b, false)
+                    if n > 0
+                        && split.as_ref().is_none_or(|r| {
+                            (*x >= r.x as usize && *x < (r.x + r.width) as usize)
+                                && (first..first + count).contains(y)
+                        }) =>
+                {
+                    match b {
+                        64 => o.index = o.index.saturating_sub(1),
+                        65 => o.index = (o.index + 1).min(n - 1),
+                        0 if *y >= first && *y < count + first => {
+                            let i = o.offset(count) + y - first;
+                            if i < n {
+                                o.index = i;
+                                select = true
+                            }
                         }
+                        _ => {}
                     }
-                    _ => {}
-                },
+                }
                 _ if o.form.is_some() || o.history => {
                     edit(&mut o.edit, key);
                     o.index = 0
@@ -1534,6 +1558,16 @@ impl Session {
 }
 
 impl App {
+    fn command_split(&self) -> Option<mushr::layout::Rect> {
+        if !self.overlay.as_ref()?.command_split {
+            return None;
+        }
+        self.sessions
+            .get(self.active)?
+            .panes
+            .command_history_rect(self.size.0 as usize, self.output_size().1 as usize)
+    }
+
     pub(super) fn frame(&self) -> (Vec<String>, Option<(usize, usize)>) {
         let (w, h) = (self.size.0 as usize, self.size.1 as usize);
         if w < 12 || h < 6 {
@@ -1565,8 +1599,51 @@ impl App {
             accent,
             clip(&format!(" mushr  •  {menu_key} Menu "), left)
         ));
+        let draw_output = |rows: &mut [String],
+                           s: &Session,
+                           output_rows: usize,
+                           commands: Option<(&str, &[&str], usize)>| {
+            let partial = s.parser.partial();
+            let raw = plain(partial);
+            let visible = if s.redact(&raw) == raw { partial } else { &[] };
+
+            for (i, line) in s
+                .panes
+                .render_with_commands(
+                    w,
+                    output_rows,
+                    visible,
+                    self.output_width as usize,
+                    commands,
+                )
+                .into_iter()
+                .take(output_rows)
+                .enumerate()
+            {
+                rows[i + 1] = line
+            }
+        };
+        let draw_input = |rows: &mut [String], s: &Session| {
+            let (lines, col, row) = input_rows(
+                &s.editor,
+                if s.sensitive() { "Hidden › " } else { "› " },
+                s.sensitive() || slash::password(s.editor.text()),
+                w.min(self.input_width as usize),
+                self.input_rows() as usize,
+            );
+            let start = h - self.input_rows() as usize;
+            for (i, line) in lines.into_iter().enumerate() {
+                rows[start + i] = line;
+            }
+            (col, start + row)
+        };
         let mut status = String::new();
-        if let Some(o) = &self.overlay {
+        let history = self
+            .overlay
+            .as_ref()
+            .filter(|o| o.command_split && self.sessions.get(self.active).is_some());
+        let fullscreen = self.overlay.is_some() && history.is_none();
+        if let Some(o) = self.overlay.as_ref().filter(|_| fullscreen) {
             if let Some(mode) = &o.shortcuts {
                 status = self.draw_shortcuts(o, mode, &mut rows, &accent);
             } else if self.startup_picker() {
@@ -1674,18 +1751,56 @@ impl App {
                 }
             }
         } else if let Some(s) = self.sessions.get(self.active) {
-            let partial = s.parser.partial();
-            let raw = plain(partial);
-            let visible = if s.redact(&raw) == raw { partial } else { &[] };
-            let output_rows = self.output_size().1 as usize;
-            for (i, line) in s
-                .panes
-                .render_with_width(w, output_rows, visible, self.output_width as usize)
-                .into_iter()
-                .take(output_rows)
-                .enumerate()
-            {
-                rows[i + 1] = line
+            let input_cursor = draw_input(&mut rows, s);
+            if let Some(o) = history {
+                let height = self.output_size().1 as usize;
+                let split = self.command_split();
+                let n = split
+                    .as_ref()
+                    .map_or(height, |r| r.height as usize)
+                    .saturating_sub(1)
+                    .max(1);
+                let start = o.offset(n);
+                let items: Vec<_> = o
+                    .filtered()
+                    .into_iter()
+                    .skip(start)
+                    .take(n)
+                    .map(|(label, _)| label.as_str())
+                    .collect();
+                let (x, y, width) = split.as_ref().map_or((0, usize::from(height > 1), w), |r| {
+                    (r.x as usize, r.y as usize + 1, r.width as usize)
+                });
+                let prefix = if width >= 32 {
+                    " Command history  ·  Find  "
+                } else if width >= 14 {
+                    " History  › "
+                } else if width >= 6 {
+                    "Find "
+                } else {
+                    ""
+                };
+                let (title, col) = input_row(&o.edit, prefix, false, width);
+                cursor = Some((x + col, y));
+                if split.is_some() {
+                    draw_output(
+                        &mut rows,
+                        s,
+                        height,
+                        Some((&title, &items, o.index - start)),
+                    );
+                } else {
+                    // On short terminals use only the output area for history.
+                    rows[y] = format!("{accent}{title}\x1b[0m");
+                    let first = if height == 1 { 1 } else { 2 };
+                    for (i, item) in items.iter().enumerate() {
+                        let mark = if i + start == o.index { "›" } else { " " };
+                        rows[first + i] = clip(&format!(" {mark} {item}"), w);
+                    }
+                }
+            } else {
+                draw_output(&mut rows, s, self.output_size().1 as usize, None);
+                cursor = Some(input_cursor);
             }
             if self.show_status {
                 status = format!(
@@ -1704,18 +1819,6 @@ impl App {
                     status = format!("Log error • {error}")
                 }
             }
-            let (lines, col, row) = input_rows(
-                &s.editor,
-                if s.sensitive() { "Hidden › " } else { "› " },
-                s.sensitive() || slash::password(s.editor.text()),
-                w.min(self.input_width as usize),
-                self.input_rows() as usize,
-            );
-            let start = h - self.input_rows() as usize;
-            for (i, line) in lines.into_iter().enumerate() {
-                rows[start + i] = line;
-            }
-            cursor = Some((col, start + row))
         } else {
             let start = h - self.input_rows() as usize;
             rows[1] = clip(
@@ -1737,12 +1840,12 @@ impl App {
         if !self.notice.is_empty() {
             status = self.notice.clone()
         }
-        let status_row = if self.overlay.is_some() {
+        let status_row = if fullscreen {
             h - 2
         } else {
             h - self.input_rows() as usize - 1
         };
-        rows[status_row] = if self.overlay.is_some() {
+        rows[status_row] = if fullscreen {
             format!("{accent}{}\x1b[0m", clip(&status, w))
         } else {
             format!("{accent}{}\x1b[0m", input_separator(&status, w))
@@ -2691,8 +2794,29 @@ mod tests {
         }
         server.join().unwrap();
         assert!(sent);
+        app.size = (40, 24);
+        app.input_height = 3;
+        app.key(Key::Paste(
+            "unfinished draft with enough words to wrap onto another input row".into(),
+        ))
+        .unwrap();
+        let (before, _) = app.frame();
+        let input_start = app.size.1 as usize - app.input_rows() as usize;
+        let input_and_separator = before[input_start - 1..].to_vec();
+        assert!(
+            input_and_separator[1..]
+                .iter()
+                .filter(|row| !row.trim().is_empty())
+                .count()
+                >= 2
+        );
         app.key(action("history")).unwrap();
+        let (rows, _) = app.frame();
+        assert_eq!(&rows[input_start - 1..], input_and_separator.as_slice());
         app.key(Key::Text('g')).unwrap();
+        let (rows, _) = app.frame();
+        assert_eq!(&rows[input_start - 1..], input_and_separator.as_slice());
+        assert!(rows.join("").contains("at goblin"));
         app.key(action("enter")).unwrap();
         assert_eq!(app.current().unwrap().editor.text(), "at goblin");
         for size in [(80, 24), (12, 6), (120, 45)] {

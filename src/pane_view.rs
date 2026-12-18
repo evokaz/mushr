@@ -10,11 +10,14 @@ pub(super) struct Drag {
 }
 impl Panes {
     fn geometry(&self) -> (Vec<PaneRect>, Vec<Drag>) {
+        self.geometry_for(self.last_width.get(), self.last_height.get())
+    }
+    fn geometry_for(&self, width: usize, height: usize) -> (Vec<PaneRect>, Vec<Drag>) {
         let area = Rect {
             x: 0,
             y: 0,
-            width: self.last_width.get() as u16,
-            height: self.last_height.get() as u16,
+            width: width as u16,
+            height: height as u16,
         };
         let mut panes = vec![];
         let mut bars = vec![];
@@ -96,6 +99,37 @@ impl Panes {
         partial: &[Cell],
         output_width: usize,
     ) -> Vec<String> {
+        self.render_with_commands(width, height, partial, output_width, None)
+    }
+
+    pub fn command_history_rect(&self, width: usize, height: usize) -> Option<Rect> {
+        let mut r = self
+            .geometry_for(width, height)
+            .0
+            .into_iter()
+            .find(|p| p.pane == "main")?
+            .rect;
+        if r.height < 4 {
+            return None;
+        }
+        let live = r.height / 2;
+        r.y += live;
+        r.height -= live;
+        if r.x > 0 {
+            r.x += 1;
+            r.width -= 1;
+        }
+        Some(r)
+    }
+
+    pub fn render_with_commands(
+        &self,
+        width: usize,
+        height: usize,
+        partial: &[Cell],
+        output_width: usize,
+        commands: Option<(&str, &[&str], usize)>,
+    ) -> Vec<String> {
         self.last_width.set(width);
         self.last_height.set(height);
         let mut rows = vec![String::new(); height];
@@ -108,6 +142,24 @@ impl Panes {
             let w = rect.width as usize - usize::from(rect.x > 0);
             let h = rect.height as usize;
             let mut output = vec![String::new(); h];
+            let h = if pane == "main"
+                && h >= 4
+                && let Some((title, items, selected)) = commands
+            {
+                let live = h / 2;
+                output[live] = header(title, w, true);
+                for (i, item) in items.iter().take(h - live - 1).enumerate() {
+                    let mark = if i == selected { "›" } else { " " };
+                    output[live + 1 + i] = styled_row(
+                        &format!(" {mark} {item}"),
+                        w,
+                        if i == selected { "\x1b[7m" } else { "" },
+                    );
+                }
+                live
+            } else {
+                h
+            };
             let scroll = self.scrollback(&pane);
             let offset = scroll.map_or(0, Scrollback::offset);
             let name = self.title(&pane).unwrap_or(&pane);
@@ -126,7 +178,7 @@ impl Panes {
                     String::new()
                 }
             );
-            let focused = self.active == pane;
+            let focused = commands.is_none() && self.active == pane;
             output[0] = header(&title, w, focused);
             if let Some(lines) = scroll {
                 let split = self.history_views.contains(&pane) && h >= 5;
@@ -145,7 +197,7 @@ impl Panes {
                 if split {
                     output[historical + 1] = header(" Live", w, false);
                     draw_lines(
-                        &mut output[historical + 2..],
+                        &mut output[historical + 2..h],
                         lines,
                         0,
                         w,
@@ -253,7 +305,10 @@ fn contains(r: Rect, x: usize, y: usize) -> bool {
         && (r.y as usize..(r.y + r.height) as usize).contains(&y)
 }
 fn header(label: &str, w: usize, focused: bool) -> String {
-    let mut s = if focused { "\x1b[7;1m" } else { "\x1b[2;7m" }.to_owned();
+    styled_row(label, w, if focused { "\x1b[7;1m" } else { "\x1b[2;7m" })
+}
+fn styled_row(label: &str, w: usize, style: &str) -> String {
+    let mut s = style.to_owned();
     let mut left = w;
     for g in label.graphemes(true) {
         if g.chars().any(char::is_control) {
@@ -439,6 +494,33 @@ mod tests {
         assert_eq!(gamma.1, delta.1);
         assert!(header(&rows, "Alpha").1 < header(&rows, "main").1);
         assert!(header(&rows, "main").1 < beta.1);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn commands_split_only_main_temporarily() {
+        let root = std::env::temp_dir().join(format!("mushr-commands-{}", std::process::id()));
+        let mut p = Panes::new(&ConfigStore::new(ConfigPaths::new(&root)), None, None).unwrap();
+        push(&mut p, "latest");
+        p.command("pane split v pages").unwrap();
+        let before = p.render(80, 20, &[]);
+        let rows = p.render_with_commands(
+            80,
+            20,
+            &[],
+            80,
+            Some((" Command history  ·  Find  ", &["look", "north"], 1)),
+        );
+        assert!(rows[..10].join("").contains("latest"));
+        assert!(rows[10].contains("Command history"));
+        assert!(rows[12].contains("› north"));
+        for (old, new) in before.iter().zip(&rows) {
+            assert_eq!(
+                old.split_once('│').unwrap().1,
+                new.split_once('│').unwrap().1
+            );
+            assert_eq!(strip_ansi(new).width(), 80);
+        }
+        assert_eq!(p.render(80, 20, &[]), before);
         std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
