@@ -87,6 +87,15 @@ impl Panes {
         }
     }
     pub fn render(&self, width: usize, height: usize, partial: &[Cell]) -> Vec<String> {
+        self.render_with_width(width, height, partial, 80)
+    }
+    pub fn render_with_width(
+        &self,
+        width: usize,
+        height: usize,
+        partial: &[Cell],
+        output_width: usize,
+    ) -> Vec<String> {
         self.last_width.set(width);
         self.last_height.set(height);
         let mut rows = vec![String::new(); height];
@@ -122,6 +131,7 @@ impl Panes {
             if let Some(lines) = scroll {
                 let split = self.history_views.contains(&pane) && h >= 5;
                 let historical = if split { (h - 2) / 2 } else { h - 1 };
+                let limit = (pane == "main").then_some(output_width.max(2).min(w));
                 let prompt = if pane == "main" { partial } else { &[] };
                 draw_lines(
                     &mut output[1..=historical],
@@ -130,6 +140,7 @@ impl Panes {
                     w,
                     if offset == 0 && !split { prompt } else { &[] },
                     self.timestamps,
+                    limit,
                 );
                 if split {
                     output[historical + 1] = header(" Live", w, false);
@@ -140,6 +151,7 @@ impl Panes {
                         w,
                         prompt,
                         self.timestamps,
+                        limit,
                     )
                 }
             }
@@ -264,13 +276,14 @@ fn draw_lines(
     w: usize,
     prompt: &[Cell],
     time: bool,
+    limit: Option<usize>,
 ) {
     if out.is_empty() {
         return;
     }
     let mut end = out.len();
     if !prompt.is_empty() {
-        append(out, &mut end, wrap(prompt, &[], w, String::new()))
+        append(out, &mut end, wrap(prompt, &[], w, limit, String::new()))
     }
     for line in lines
         .visible_at(out.len(), offset)
@@ -283,7 +296,7 @@ fn draw_lines(
         }
         let mut parser = crate::ansi::Parser::default();
         parser.feed(line.raw.as_bytes());
-        let prefix = if time && w >= 12 {
+        let prefix = if time && limit.unwrap_or(w) >= 12 {
             format!(
                 "{:02}:{:02}:{:02} ",
                 line.timestamp / 3600 % 24,
@@ -296,7 +309,7 @@ fn draw_lines(
         append(
             out,
             &mut end,
-            wrap(parser.partial(), &line.highlights, w, prefix),
+            wrap(parser.partial(), &line.highlights, w, limit, prefix),
         )
     }
 }
@@ -310,6 +323,7 @@ fn wrap(
     cells: &[Cell],
     ranges: &[crate::routing::HighlightRange],
     w: usize,
+    limit: Option<usize>,
     mut row: String,
 ) -> Vec<String> {
     let mut used = row.width();
@@ -317,6 +331,8 @@ fn wrap(
     let mut style = String::new();
     let text: String = cells.iter().map(|c| c.ch).collect();
     let mut index = 0;
+    let mut word_start = true;
+    let columns = limit.unwrap_or(w);
     for (byte, g) in text.grapheme_indices(true) {
         let cell = &cells[index];
         index += g.chars().count();
@@ -324,7 +340,21 @@ fn wrap(
         if cw > w {
             continue;
         }
-        if used + cw > w {
+        // Measure once per word. Keep original byte offsets for highlights.
+        let space = g.chars().all(char::is_whitespace);
+        let move_word = limit.is_some()
+            && word_start
+            && !space
+            && used > 0
+            && text[byte..]
+                .split_whitespace()
+                .next()
+                .is_some_and(|word| word.width() > columns - used);
+        word_start = space;
+        if limit.is_some() && space && used == columns {
+            continue;
+        }
+        if move_word || used + cw > columns {
             row.push_str("\x1b[0m");
             row.push_str(&" ".repeat(w - used));
             rows.push(std::mem::take(&mut row));
@@ -440,10 +470,26 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap()
     }
     #[test]
+    fn word_wrap_pads_to_pane_width() {
+        let mut p = crate::ansi::Parser::default();
+        p.feed(b"one two three abcdefg");
+        let rows = wrap(p.partial(), &[], 9, Some(6), String::new());
+        assert_eq!(
+            rows.iter().map(|r| strip_ansi(r)).collect::<Vec<_>>(),
+            [
+                "one      ",
+                "two      ",
+                "three    ",
+                "abcdef   ",
+                "g        "
+            ]
+        );
+    }
+    #[test]
     fn wraps_unicode_and_preserves_styles() {
         let mut p = crate::ansi::Parser::default();
         p.feed("\x1b[34m1234界e\u{301}".as_bytes());
-        let rows = wrap(p.partial(), &[], 5, String::new());
+        let rows = wrap(p.partial(), &[], 5, Some(5), String::new());
         assert_eq!(rows.len(), 2);
         assert!(rows[1].contains("\x1b[34m"));
         assert_eq!(strip_ansi(&rows[1]), "界e\u{301}  ");

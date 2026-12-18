@@ -48,4 +48,8 @@ In normal input, only a slash in the first position starts a local command. Unkn
 
 Use `/recent` to search up to 100 local commands shared across tabs until you quit. Local commands stay out of world history and outgoing transcripts. Use `/history` or F4 for the active world's input history.
 
+Main output wraps at word boundaries at 80 columns by default, or sooner in narrower panes. Use `/output width 100` or F2 → Settings → Appearance → Output width to change the maximum across connections. Long words split as needed. This only changes how text is displayed.
+
+Input has its own 80-column maximum, including the prompt. Set it with `/input width 100` or F2 → Settings → Appearance → Input width. A single row scrolls horizontally. With multiple rows, input wraps at word boundaries without adding line breaks to your command.
+
 Drag the status line above the input, use `/input height <rows>`, or open F2 → Settings → Appearance → Input height to set the input area to 1–20 terminal rows. The default is one row. Longer input wraps when multiple rows are available, and the view follows the cursor. The area shrinks automatically in small terminals. The setting is saved in `appearance.json` and applies to all connections.

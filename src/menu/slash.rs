@@ -45,6 +45,8 @@ const EXTRA: &[Entry] = &[
     ("Hide next input", "hide"),
     ("Color", "theme <cyan|green|magenta|blue>"),
     ("Input height", "input height <rows>"),
+    ("Input width", "input width <columns>"),
+    ("Output width", "output width <columns>"),
     ("Toggle status", "status"),
     ("Quit", "quit"),
 ];
@@ -376,11 +378,17 @@ impl App {
             }
             "reconnect" => self.reconnect(false)?,
             "status" => self.action("Toggle status")?,
-            "input height" => {
+            "input height" | "input width" | "output width" => {
                 if args.is_empty() {
                     self.choose(Choice::Form(label, template))?;
                 } else {
-                    self.notice = self.set_input_height(args)?;
+                    self.notice = if command == "output width" {
+                        self.set_output_width(args)?
+                    } else if command == "input width" {
+                        self.set_input_width(args)?
+                    } else {
+                        self.set_input_height(args)?
+                    };
                 }
             }
             "theme" => {

@@ -120,6 +120,10 @@ impl Form {
         let mut form = Self::new(template);
         let value = if template.starts_with("input height ") {
             Some(app.input_height.to_string())
+        } else if template.starts_with("output width ") {
+            Some(app.output_width.to_string())
+        } else if template.starts_with("input width ") {
+            Some(app.input_width.to_string())
         } else {
             app.sessions
                 .get(app.active)

@@ -371,6 +371,14 @@ impl App {
                     "Input height".into(),
                     Form("Input height", "input height <rows>"),
                 ));
+                items.push((
+                    "Input width".into(),
+                    Form("Input width", "input width <columns>"),
+                ));
+                items.push((
+                    "Output width".into(),
+                    Form("Output width", "output width <columns>"),
+                ));
             }
             "Quit" => {
                 items.push(("Quit mushr".into(), action("quit")));
@@ -618,6 +626,10 @@ impl App {
                     String::new()
                 } else if let Some(args) = cmd.strip_prefix("input height ") {
                     self.set_input_height(args)?
+                } else if let Some(args) = cmd.strip_prefix("output width ") {
+                    self.set_output_width(args)?
+                } else if let Some(args) = cmd.strip_prefix("input width ") {
+                    self.set_input_width(args)?
                 } else if let Some(args) = cmd.strip_prefix("protocols ") {
                     network::configure(&self.store, args)?
                 } else if controls::MENU.iter().any(|&(_, t)| group == t) {
@@ -1668,7 +1680,7 @@ impl App {
             let output_rows = self.output_size().1 as usize;
             for (i, line) in s
                 .panes
-                .render(w, output_rows, visible)
+                .render_with_width(w, output_rows, visible, self.output_width as usize)
                 .into_iter()
                 .take(output_rows)
                 .enumerate()
@@ -1696,7 +1708,7 @@ impl App {
                 &s.editor,
                 if s.sensitive() { "Hidden › " } else { "› " },
                 s.sensitive() || slash::password(s.editor.text()),
-                w,
+                w.min(self.input_width as usize),
                 self.input_rows() as usize,
             );
             let start = h - self.input_rows() as usize;
@@ -1714,7 +1726,7 @@ impl App {
                 &self.offline,
                 "› ",
                 slash::password(self.offline.text()),
-                w,
+                w.min(self.input_width as usize),
                 self.input_rows() as usize,
             );
             for (i, line) in lines.into_iter().enumerate() {
@@ -1770,6 +1782,28 @@ impl App {
         Ok(())
     }
 
+    fn parse_width(value: &str) -> Result<u16> {
+        value
+            .trim()
+            .parse::<u16>()
+            .ok()
+            .filter(|n| *n >= 2)
+            .ok_or_else(|| "Width must be between 2 and 65535 columns".into())
+    }
+
+    fn set_input_width(&mut self, value: &str) -> Result<String> {
+        self.input_width = Self::parse_width(value)?;
+        self.save_appearance()?;
+        Ok(format!("Input width set to {} columns", self.input_width))
+    }
+
+    fn set_output_width(&mut self, value: &str) -> Result<String> {
+        let width = Self::parse_width(value)?;
+        self.output_width = width;
+        self.save_appearance()?;
+        Ok(format!("Main output width set to {width} columns"))
+    }
+
     fn set_input_height(&mut self, value: &str) -> Result<String> {
         let height = value
             .trim()
@@ -1792,6 +1826,14 @@ fn input_rows(
     w: usize,
     height: usize,
 ) -> (Vec<String>, usize, usize) {
+    // Leave space for the cursor even when the hidden-input label is too wide.
+    let prefix = if prefix.width() < w {
+        prefix
+    } else if w > 2 {
+        "› "
+    } else {
+        ""
+    };
     if height <= 1 {
         let (line, col) = input_row(editor, prefix, mask, w);
         return (vec![line], col, 0);
@@ -1799,10 +1841,25 @@ fn input_rows(
     let mut lines = vec![prefix.to_owned()];
     let mut col = prefix.width();
     let mut cursor = (col, 0);
+    let mut word_start = true;
     for (index, grapheme) in editor.text().grapheme_indices(true) {
         let g = if mask { "*" } else { grapheme };
         let width = g.width();
-        if col + width > w || col == w {
+        // Masked input must not reveal word boundaries.
+        let space = g.chars().all(char::is_whitespace);
+        let move_word = !mask
+            && word_start
+            && !space
+            && col > 0
+            && editor.text()[index..]
+                .split_whitespace()
+                .next()
+                .is_some_and(|word| {
+                    let len = word.width();
+                    len <= w && len > w - col
+                });
+        word_start = space;
+        if move_word || col + width > w || col == w {
             lines.push(String::new());
             col = 0;
         }
@@ -1838,7 +1895,7 @@ fn input_row(editor: &InputBuffer, prefix: &str, mask: bool, w: usize) -> (Strin
     }
     let tail = &editor.text()[editor.cursor_byte()..];
     let suffix = if mask {
-        "*".repeat(tail.graphemes(true).count().min(w))
+        "*".repeat(tail.graphemes(true).take(w - used).count())
     } else {
         clip(tail, w - used)
     };
@@ -1884,6 +1941,8 @@ mod tests {
             theme: 36,
             show_status: true,
             input_height: 1,
+            output_width: 80,
+            input_width: 80,
             input_divider_drag: None,
         };
         (app, rx, root)
@@ -2042,6 +2101,49 @@ mod tests {
     }
 
     #[test]
+    fn output_width_persists_and_rejects_invalid_values() {
+        let (mut app, _rx, root) = test_app();
+        submit(&mut app, "/output width 100").unwrap();
+        assert_eq!(app.output_width, 100);
+        assert!(submit(&mut app, "/output width 0").is_err());
+        assert_eq!(app.output_width, 100);
+        let saved = std::fs::read(root.join("appearance.json")).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<(u8, bool, u16, u16, u16)>(&saved).unwrap(),
+            (36, true, 1, 100, 80)
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn input_width_wraps_words_and_tracks_cursor() {
+        let (mut app, _rx, root) = test_app();
+        submit(&mut app, "/input width 10").unwrap();
+        submit(&mut app, "/input height 3").unwrap();
+        assert_eq!(app.output_width, 80);
+        assert!(app.set_input_width("0").is_err());
+        let saved = std::fs::read(root.join("appearance.json")).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<(u8, bool, u16, u16, u16)>(&saved).unwrap(),
+            (36, true, 3, 80, 10)
+        );
+        app.offline.set_text("hello 界界");
+        let (rows, cursor) = app.frame();
+        let start = rows.len() - 3;
+        assert_eq!(rows[start], "› hello ");
+        assert_eq!(rows[start + 1], "界界");
+        assert_eq!(cursor, Some((4, start + 1)));
+        app.offline.left();
+        app.offline.left();
+        assert_eq!(app.frame().1, Some((0, start + 1)));
+        app.offline.home();
+        let (lines, col, _) = input_rows(&app.offline, "Hidden › ", true, 4, 1);
+        assert_eq!(lines, ["› **"]);
+        assert_eq!(col, 2);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn input_height_wraps_and_persists() {
         let (mut app, _rx, root) = test_app();
         submit(&mut app, "/input height 3").unwrap();
@@ -2049,8 +2151,8 @@ mod tests {
         assert_eq!(app.output_size(), (90, 20));
         let saved = std::fs::read(root.join("appearance.json")).unwrap();
         assert_eq!(
-            serde_json::from_slice::<(u8, bool, u16)>(&saved).unwrap(),
-            (36, true, 3)
+            serde_json::from_slice::<(u8, bool, u16, u16, u16)>(&saved).unwrap(),
+            (36, true, 3, 80, 80)
         );
         assert!(submit(&mut app, "/input height 0").is_err());
         assert_eq!(app.input_height, 3);
@@ -2120,8 +2222,8 @@ mod tests {
         assert_eq!(app.input_divider_drag, None);
         let saved = std::fs::read(&appearance).unwrap();
         assert_eq!(
-            serde_json::from_slice::<(u8, bool, u16)>(&saved).unwrap(),
-            (36, true, 5)
+            serde_json::from_slice::<(u8, bool, u16, u16, u16)>(&saved).unwrap(),
+            (36, true, 5, 80, 80)
         );
 
         // Release at the top of the screen and motion beyond the bottom clamp safely.

@@ -210,6 +210,8 @@ struct App {
     theme: u8,
     show_status: bool,
     input_height: u16,
+    output_width: u16,
+    input_width: u16,
     input_divider_drag: Option<u16>,
 }
 impl App {
@@ -234,7 +236,13 @@ impl App {
     fn save_appearance(&self) -> Result<()> {
         mushr::config::write_json_atomic(
             &self.store.paths.root.join("appearance.json"),
-            &(self.theme, self.show_status, self.input_height),
+            &(
+                self.theme,
+                self.show_status,
+                self.input_height,
+                self.output_width,
+                self.input_width,
+            ),
             false,
         )
         .map_err(|e| e.to_string())
@@ -377,15 +385,25 @@ fn main() -> io::Result<()> {
     let appearance = std::fs::read(store.paths.root.join("appearance.json"))
         .ok()
         .and_then(|b| {
-            serde_json::from_slice::<(u8, bool, u16)>(&b)
+            serde_json::from_slice::<(u8, bool, u16, u16, u16)>(&b)
                 .ok()
+                .or_else(|| {
+                    serde_json::from_slice::<(u8, bool, u16, u16)>(&b)
+                        .ok()
+                        .map(|(theme, status, height, output)| (theme, status, height, output, 80))
+                })
+                .or_else(|| {
+                    serde_json::from_slice::<(u8, bool, u16)>(&b)
+                        .ok()
+                        .map(|(theme, status, height)| (theme, status, height, 80, 80))
+                })
                 .or_else(|| {
                     serde_json::from_slice::<(u8, bool)>(&b)
                         .ok()
-                        .map(|(theme, status)| (theme, status, 1))
+                        .map(|(theme, status)| (theme, status, 1, 80, 80))
                 })
         })
-        .unwrap_or((36, true, 1));
+        .unwrap_or((36, true, 1, 80, 80));
     let mut app = App {
         offline: InputBuffer::new(),
         recent: mushr::input::CommandHistory::new(100),
@@ -403,6 +421,8 @@ fn main() -> io::Result<()> {
         theme: appearance.0,
         show_status: appearance.1,
         input_height: appearance.2.clamp(1, 20),
+        output_width: appearance.3.max(2),
+        input_width: appearance.4.max(2),
         input_divider_drag: None,
     };
     if let Some(addr) = std::env::args().nth(1) {
