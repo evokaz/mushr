@@ -47,6 +47,8 @@ Telnet negotiation includes NAWS, TTYPE, ECHO, SGA, GA and EOR handling. GMCP pr
 
 Configuration lives in `~/Library/Application Support/mushr` on macOS, `$XDG_CONFIG_HOME/mushr` (default `~/.config/mushr`) on Linux and `%APPDATA%\mushr` on Windows. Close the client before editing JSON by hand. Keep credentials, logs and history private.
 
+Use **F2 → Settings** to [back up, import or reset your configuration](docs/controls.md#backups-and-factory-reset). Backups contain saved passwords in plaintext.
+
 ## Development
 
 Run `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings` and `cargo test --locked -- --include-ignored`. The last command includes tests that listen on loopback. On Unix, build with `cargo build --locked` and run `python3 tests/terminal_smoke.py` and `python3 tests/sessions.py` to exercise the terminal against local mock worlds.

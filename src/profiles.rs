@@ -740,6 +740,12 @@ pub struct Player {
 }
 
 impl Player {
+    /// Prevent session shutdown from writing old commands into a replaced configuration.
+    pub fn discard_history(&mut self) {
+        self.history_path = None;
+        self.history.clear();
+    }
+
     pub fn new(store: &ConfigStore, profile: &Profile) -> Result<Self, String> {
         let global = store.load_settings().map_err(|error| error.to_string())?;
         let character = profile.character.as_ref();
@@ -1158,6 +1164,20 @@ mod tests {
             store.load_worlds().unwrap()[0].login_mode,
             SavedLoginMode::Prompts
         );
+        let _ = fs::remove_dir_all(store.paths.root);
+    }
+
+    #[test]
+    fn discarded_session_does_not_restore_history_on_drop() {
+        let store = store("discard-history");
+        manage(&store, "world add Home localhost 4201").unwrap();
+        manage(&store, "settings history persist=on").unwrap();
+        let mut player = Player::new(&store, &list(&store)[0].1).unwrap();
+        let path = player.history_path.clone().unwrap();
+        player.sent("look", "look\r\n");
+        player.discard_history();
+        drop(player);
+        assert!(!path.exists());
         let _ = fs::remove_dir_all(store.paths.root);
     }
 

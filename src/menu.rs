@@ -5,8 +5,18 @@ mod form;
 mod navigation_tests;
 mod shortcuts;
 mod slash;
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BackupAction {
+    Export,
+    Import,
+}
+
 #[derive(Clone)]
 enum Choice {
+    BackupPath(BackupAction),
+    ImportBackup(String),
+    FactoryReset,
+    ConfirmReset,
     Trigger(String),
     Alias(String),
     Menu(&'static str),
@@ -25,6 +35,43 @@ enum Choice {
     Back,
 }
 type Items = Vec<(String, Choice)>;
+const RESET_WARNING: &str = "All worlds, characters, passwords, triggers, aliases, settings and saved history will be deleted. Connections will close.";
+const IMPORT_WARNING: &str = "Import replaces all current worlds, characters, passwords, triggers, aliases and settings. Saved history will be deleted and connections will close. Only import a trusted backup.";
+const EXPORT_WARNING: &str = "Backup includes plaintext passwords. Keep it private.";
+fn wrapped_notice(text: &str, width: usize) -> Vec<String> {
+    let width = width.max(2);
+    let mut lines = vec![];
+    let mut line = String::new();
+    for word in text.split_whitespace() {
+        if !line.is_empty() && line.width() + word.width() + 1 > width {
+            lines.push(std::mem::take(&mut line));
+        }
+        if !line.is_empty() {
+            line.push(' ');
+        }
+        for g in word.graphemes(true) {
+            if line.width() + g.width() > width {
+                lines.push(std::mem::take(&mut line));
+            }
+            line.push_str(g);
+        }
+    }
+    if !line.is_empty() {
+        lines.push(line);
+    }
+    lines
+}
+fn draw_warning(rows: &mut [String], width: usize, start: usize, warning: &str) {
+    let end = rows.len().saturating_sub(2);
+    for (row, line) in rows[..end]
+        .iter_mut()
+        .skip(start)
+        .zip(wrapped_notice(warning, width.saturating_sub(2)))
+    {
+        *row = format!(" {line}");
+    }
+}
+
 pub(super) struct Overlay {
     title: String,
     menu_name: Option<&'static str>,
@@ -38,6 +85,8 @@ pub(super) struct Overlay {
     dashboard: bool,
     sidebar: bool,
     shortcuts: Option<shortcuts::Editor>,
+    backup_path: Option<BackupAction>,
+    warning: Option<&'static str>,
     back: Option<Box<Self>>,
 }
 fn clip(text: &str, width: usize) -> String {
@@ -97,6 +146,12 @@ fn quoted(value: &str) -> String {
 }
 
 impl App {
+    fn warning_fits(&self, warning: &str, start: usize) -> bool {
+        let (w, h) = (self.size.0 as usize, self.size.1 as usize);
+        w >= 12
+            && h >= 6
+            && start + wrapped_notice(warning, w.saturating_sub(2)).len() <= h.saturating_sub(2)
+    }
     fn reload_other_automation(&mut self, active: usize) {
         for (i, session) in self.sessions.iter_mut().enumerate() {
             if i != active {
@@ -282,6 +337,8 @@ impl App {
             dashboard: false,
             sidebar: false,
             shortcuts: None,
+            backup_path: None,
+            warning: None,
             back: self.overlay.take().map(Box::new),
         })
     }
@@ -364,6 +421,15 @@ impl App {
                     items.push((l.into(), Form(l, c)))
                 }
                 items.extend(profile_items);
+                items.push((
+                    "Export configuration backup".into(),
+                    BackupPath(BackupAction::Export),
+                ));
+                items.push((
+                    "Import configuration backup".into(),
+                    BackupPath(BackupAction::Import),
+                ));
+                items.push(("Reset to factory settings".into(), FactoryReset));
             }
             "Appearance" => {
                 for a in ["Cyan", "Green", "Magenta", "Blue", "Toggle status"] {
@@ -426,6 +492,43 @@ impl App {
     fn choose(&mut self, c: Choice) -> Result<()> {
         use Choice::*;
         match c {
+            BackupPath(operation) => {
+                self.overlay(
+                    if operation == BackupAction::Import {
+                        "Import backup file"
+                    } else {
+                        "Export JSON backup"
+                    },
+                    vec![],
+                );
+                self.overlay.as_mut().unwrap().backup_path = Some(operation);
+            }
+            ImportBackup(path) => {
+                if !self.warning_fits(IMPORT_WARNING, 5) {
+                    self.notice = "Resize the terminal to read the full warning".into();
+                    return Ok(());
+                }
+                self.import_backup(&path)?;
+                self.overlay = None;
+            }
+            FactoryReset => {
+                self.overlay(
+                    "Reset to factory settings?",
+                    vec![
+                        ("Cancel".into(), Back),
+                        ("Confirm reset".into(), ConfirmReset),
+                    ],
+                );
+                self.overlay.as_mut().unwrap().warning = Some(RESET_WARNING);
+            }
+            ConfirmReset => {
+                if !self.warning_fits(RESET_WARNING, 5) {
+                    self.notice = "Resize the terminal to read the full warning".into();
+                    return Ok(());
+                }
+                self.factory_reset()?;
+                self.overlay = None;
+            }
             Trigger(name) => self.edit_trigger(&name)?,
             Alias(name) => self.edit_alias(&name)?,
             Back => self.overlay = self.overlay.take().and_then(|o| o.back.map(|b| *b)),
@@ -1067,6 +1170,45 @@ impl App {
         if self.overlay.as_ref().is_some_and(|o| o.dashboard) && self.dashboard_key(&key)? {
             return Ok(());
         }
+        if self
+            .overlay
+            .as_ref()
+            .is_some_and(|o| o.backup_path.is_some())
+        {
+            if matches!(&key, Key::Action(a) if a == "enter") {
+                let page = self.overlay.as_ref().unwrap();
+                let path = page.edit.text().trim().to_owned();
+                if path.is_empty() {
+                    self.notice = "Enter a backup file path".into();
+                    return Ok(());
+                }
+                if page.backup_path == Some(BackupAction::Import) {
+                    self.overlay(
+                        "Import configuration?",
+                        vec![
+                            ("Cancel".into(), Choice::Back),
+                            ("Confirm import".into(), Choice::ImportBackup(path)),
+                        ],
+                    );
+                    self.overlay.as_mut().unwrap().warning = Some(IMPORT_WARNING);
+                } else {
+                    if !self.warning_fits(EXPORT_WARNING, 2) {
+                        self.notice = "Resize the terminal to read the full warning".into();
+                        return Ok(());
+                    }
+                    self.export_backup(&path)?;
+                    self.finish_form();
+                }
+            } else {
+                let editor = &mut self.overlay.as_mut().unwrap().edit;
+                if matches!(&key, Key::Action(a) if a == "tab") && editor.text().is_empty() {
+                    editor.set_text(format!("~/{BACKUP_FILENAME}"));
+                } else {
+                    edit(editor, key);
+                }
+            }
+            return Ok(());
+        }
         if self.overlay.as_ref().is_some_and(|o| o.fields.is_some()) {
             return self.form_key(key, h);
         }
@@ -1689,6 +1831,10 @@ impl App {
             } else if self.startup_picker() {
                 self.draw_startup(o, &mut rows, &accent);
                 status = format!("/commands  Search commands     {}", hints());
+            } else if let Some(operation) = o.backup_path {
+                // The prompt owns its feedback row, separate from the path editor.
+                let cursor = draw_backup_prompt(&mut rows, w, o, operation, &accent, &self.notice);
+                return (rows, Some(cursor));
             } else if let Some(form) = &o.fields {
                 rows[1] = format!("{accent}{}\x1b[0m", clip(&format!("  {}", o.title), w));
                 cursor = form.draw(&mut rows, w, &accent);
@@ -1778,6 +1924,9 @@ impl App {
                     rows[h - 1] = line;
                     cursor = Some((col, h - 1))
                 } else {
+                    if let Some(warning) = o.warning {
+                        draw_warning(&mut rows, w, o.items.len() + 3, warning);
+                    }
                     let hint = if matches!(o.items.get(o.index), Some((_, Choice::Alias(_)))) {
                         " Enter Edit · Del Delete · d Disable · e Enable"
                     } else if matches!(o.items.get(o.index), Some((_, Choice::Trigger(_)))) {
@@ -2039,6 +2188,95 @@ fn input_rows(
     let visible = lines.into_iter().skip(start).take(height).collect();
     (visible, cursor.0.min(w.saturating_sub(1)), cursor.1 - start)
 }
+fn draw_backup_prompt(
+    rows: &mut [String],
+    width: usize,
+    page: &Overlay,
+    operation: BackupAction,
+    accent: &str,
+    notice: &str,
+) -> (usize, usize) {
+    let w = width.saturating_sub(2).min(60);
+    let x = (width - w) / 2;
+    let indent = " ".repeat(x);
+    let warning = match operation {
+        BackupAction::Import => "Only import backups from a trusted source.",
+        BackupAction::Export => EXPORT_WARNING,
+    };
+    let mut warnings = wrapped_notice(warning, w);
+    // Keep the header, title, editor and feedback visible even at minimum size.
+    let available = rows.len() - 1;
+    if warnings.len() + 3 > available {
+        warnings = vec![clip("Resize to read warning", w)];
+    }
+    let expanded = warnings.len() + 7 <= available;
+    let show_hint = expanded && warnings.len() + 8 <= available;
+    let height = warnings.len() + if expanded { 7 } else { 3 } + usize::from(show_hint);
+    let mut y = 1 + (available - height) / 2;
+    rows[y] = format!("{indent}{accent}{}\x1b[0m", clip(&page.title, w));
+    y += 1;
+    if expanded {
+        rows[y] = format!("{indent}{accent}{}\x1b[0m", "─".repeat(w));
+        y += 2;
+    }
+    for line in warnings {
+        rows[y] = format!("{indent}{line}");
+        y += 1;
+    }
+    if show_hint {
+        let hint = match operation {
+            BackupAction::Export => "Enter a folder or file. We add .json if no extension is set.",
+            BackupAction::Import => "Enter the file path, including any extension.",
+        };
+        rows[y] = format!("{indent}{}", clip(hint, w));
+        y += 1;
+    }
+    y += usize::from(expanded);
+    let (line, col) = input_row(&page.edit, "Path › ", false, w);
+    rows[y] = format!("{indent}{line}");
+    if expanded {
+        let path = page.edit.text().trim();
+        if path.is_empty() {
+            rows[y + 1] = format!(
+                "{indent}{}",
+                clip(&format!("Tab to use ~/{BACKUP_FILENAME}"), w)
+            );
+        } else if operation == BackupAction::Export
+            && let Ok(dest) = export_path(path)
+        {
+            // Keep the filename and extension visible even for deep directories.
+            let name = clean(&dest.to_string_lossy());
+            let prefix = "Save as  ";
+            let limit = w - prefix.width();
+            let preview = if name.width() > limit {
+                let mut used = 1;
+                let tail: Vec<_> = name
+                    .graphemes(true)
+                    .rev()
+                    .take_while(|g| {
+                        used += g.width();
+                        used <= limit
+                    })
+                    .collect();
+                format!("…{}", tail.into_iter().rev().collect::<String>())
+            } else {
+                name
+            };
+            rows[y + 1] = format!("{indent}{prefix}{preview}");
+        }
+    }
+    let feedback = if notice.is_empty() {
+        match operation {
+            BackupAction::Export => "Enter to export · Esc to cancel",
+            BackupAction::Import => "Enter to continue · Esc to cancel",
+        }
+    } else {
+        notice
+    };
+    rows[y + 1 + usize::from(expanded)] = format!("{indent}{accent}{}\x1b[0m", clip(feedback, w));
+    (x + col, y)
+}
+
 fn input_row(editor: &InputBuffer, prefix: &str, mask: bool, w: usize) -> (String, usize) {
     let mut before = Vec::new();
     let mut used = prefix.width();
@@ -2588,6 +2826,53 @@ mod tests {
             app.key(action("enter")).unwrap();
         }
         assert_eq!(app.store.load_settings().unwrap().history.limit, 1237);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn factory_reset_requires_confirmation() {
+        let (mut app, _rx, root) = test_app();
+        submit(&mut app, "/world add Town localhost 4201").unwrap();
+        app.menu("Settings");
+        app.choose(Choice::FactoryReset).unwrap();
+        let screen = app.frame().0.join(" ");
+        assert!(
+            screen.contains("worlds")
+                && screen.contains("characters")
+                && screen.contains("triggers")
+        );
+        app.key(action("enter")).unwrap(); // Cancel is selected initially.
+        assert_eq!(app.store.load_worlds().unwrap().len(), 1);
+        app.choose(Choice::FactoryReset).unwrap();
+        app.key(action("down")).unwrap();
+        app.key(action("enter")).unwrap();
+        assert!(app.store.load_worlds().unwrap().is_empty());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn backup_path_accepts_spaces_and_import_requires_confirmation() {
+        let (mut app, _rx, root) = test_app();
+        submit(&mut app, "/world add Town localhost 4201").unwrap();
+        let path = root.join("my backup.json");
+        app.menu("Settings");
+        app.choose(Choice::BackupPath(BackupAction::Export))
+            .unwrap();
+        app.key(Key::Paste(path.to_string_lossy().into_owned()))
+            .unwrap();
+        app.key(action("enter")).unwrap();
+        assert!(path.exists());
+        app.store.save_worlds(&[]).unwrap();
+        app.choose(Choice::BackupPath(BackupAction::Import))
+            .unwrap();
+        app.key(Key::Paste(path.to_string_lossy().into_owned()))
+            .unwrap();
+        app.key(action("enter")).unwrap();
+        assert_eq!(app.overlay.as_ref().unwrap().title, "Import configuration?");
+        assert!(app.store.load_worlds().unwrap().is_empty());
+        app.key(action("down")).unwrap();
+        app.key(action("enter")).unwrap();
+        assert_eq!(app.store.load_worlds().unwrap().len(), 1);
         std::fs::remove_dir_all(root).unwrap();
     }
 

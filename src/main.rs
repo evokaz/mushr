@@ -213,7 +213,79 @@ struct App {
     input_width: u16,
     input_divider_drag: Option<u16>,
 }
+
+fn backup_path(path: &str) -> Result<std::path::PathBuf> {
+    if path.trim().is_empty() {
+        return Err("Enter a backup file path".into());
+    }
+    let path = std::path::Path::new(path);
+    if let Ok(relative) = path.strip_prefix("~") {
+        return std::env::home_dir()
+            .map(|home| home.join(relative))
+            .ok_or_else(|| "Could not locate your home directory".into());
+    }
+    Ok(path.to_owned())
+}
+
+const BACKUP_FILENAME: &str = "mushr-backup.json";
+
+pub(crate) fn export_path(path: &str) -> Result<std::path::PathBuf> {
+    let mut resolved = backup_path(path)?;
+    if resolved.is_dir() || path.ends_with(std::path::MAIN_SEPARATOR) || path.ends_with('/') {
+        resolved.push(BACKUP_FILENAME);
+    } else if resolved.extension().is_none() {
+        let mut name = resolved.into_os_string();
+        name.push(".json");
+        resolved = name.into();
+    }
+    std::path::absolute(resolved).map_err(|e| e.to_string())
+}
+
 impl App {
+    fn export_backup(&mut self, path: &str) -> Result<()> {
+        let path = export_path(path)?;
+        self.store.export_backup(&path).map_err(|e| e.to_string())?;
+        self.notice = format!("Configuration backup exported to {}", path.display());
+        Ok(())
+    }
+
+    fn import_backup(&mut self, path: &str) -> Result<()> {
+        self.store
+            .import_backup(&backup_path(path)?)
+            .map_err(|e| e.to_string())?;
+        self.reload_configuration()?;
+        self.notice = "Configuration imported".into();
+        Ok(())
+    }
+
+    fn factory_reset(&mut self) -> Result<()> {
+        self.store.factory_reset().map_err(|e| e.to_string())?;
+        self.reload_configuration()?;
+        self.notice = "Factory settings restored".into();
+        Ok(())
+    }
+
+    fn reload_configuration(&mut self) -> Result<()> {
+        // Keep next_id monotonic so late network events cannot reach new sessions.
+        for mut session in self.sessions.drain(..) {
+            let _ = session.tx.try_send(Command::Close);
+            session.player.discard_history();
+        }
+        self.active = 0;
+        self.offline = InputBuffer::new();
+        self.recent = mushr::input::CommandHistory::new(100);
+        self.input_divider_drag = None;
+        (
+            self.theme,
+            self.show_status,
+            self.input_height,
+            self.output_width,
+            self.input_width,
+        ) = self.store.load_appearance();
+        self.controls = Controls::new(&self.store)?;
+        Ok(())
+    }
+
     fn input_rows(&self) -> u16 {
         self.input_height.min(self.size.1.saturating_sub(3).max(1))
     }
@@ -382,28 +454,7 @@ fn main() -> io::Result<()> {
     let _terminal = Terminal::enter()?;
     let controls = Controls::new(&store).map_err(io::Error::other)?;
     let (tx, rx) = mpsc::sync_channel(128);
-    let appearance = std::fs::read(store.paths.root.join("appearance.json"))
-        .ok()
-        .and_then(|b| {
-            serde_json::from_slice::<(u8, bool, u16, u16, u16)>(&b)
-                .ok()
-                .or_else(|| {
-                    serde_json::from_slice::<(u8, bool, u16, u16)>(&b)
-                        .ok()
-                        .map(|(theme, status, height, output)| (theme, status, height, output, 80))
-                })
-                .or_else(|| {
-                    serde_json::from_slice::<(u8, bool, u16)>(&b)
-                        .ok()
-                        .map(|(theme, status, height)| (theme, status, height, 80, 80))
-                })
-                .or_else(|| {
-                    serde_json::from_slice::<(u8, bool)>(&b)
-                        .ok()
-                        .map(|(theme, status)| (theme, status, 1, 80, 80))
-                })
-        })
-        .unwrap_or((36, true, 1, 80, 80));
+    let appearance = store.load_appearance();
     let mut app = App {
         offline: InputBuffer::new(),
         recent: mushr::input::CommandHistory::new(100),
@@ -419,9 +470,9 @@ fn main() -> io::Result<()> {
         size: Terminal::size(),
         theme: appearance.0,
         show_status: appearance.1,
-        input_height: appearance.2.clamp(1, 20),
-        output_width: appearance.3.max(2),
-        input_width: appearance.4.max(2),
+        input_height: appearance.2,
+        output_width: appearance.3,
+        input_width: appearance.4,
         input_divider_drag: None,
     };
     if let Some(addr) = std::env::args().nth(1) {
@@ -492,4 +543,37 @@ fn main() -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod export_path_tests {
+    use super::*;
+
+    #[test]
+    fn export_names_get_a_default_extension() {
+        let current = std::env::current_dir().unwrap();
+        assert_eq!(
+            export_path("my backup").unwrap(),
+            current.join("my backup.json")
+        );
+        assert_eq!(
+            export_path("my backup.custom").unwrap(),
+            current.join("my backup.custom")
+        );
+        assert!(export_path("  ").is_err());
+    }
+
+    #[test]
+    fn export_to_directory_uses_default_filename() {
+        let current = std::env::current_dir().unwrap();
+        assert_eq!(
+            export_path(".").unwrap(),
+            current.join(".").join(BACKUP_FILENAME)
+        );
+        let directory = format!("new-directory{}", std::path::MAIN_SEPARATOR);
+        assert_eq!(
+            export_path(&directory).unwrap(),
+            current.join(directory).join(BACKUP_FILENAME)
+        );
+    }
 }

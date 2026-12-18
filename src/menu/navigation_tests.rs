@@ -592,3 +592,124 @@ fn alias_list_shortcuts_edit_and_toggle_the_selected_alias() {
     assert_eq!(panes.expand("a goblin").unwrap(), "attack goblin");
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn backup_prompt_keeps_cursor_with_path_and_centers_content() {
+    let (mut app, _rx, root) = test_app();
+    app.size = (80, 24);
+    app.menu("Settings");
+    for operation in [BackupAction::Export, BackupAction::Import] {
+        app.choose(Choice::BackupPath(operation)).unwrap();
+        let (rows, cursor) = app.frame();
+        let (x, y) = cursor.expect("path entry has focus");
+        assert!(
+            (8..18).contains(&y),
+            "prompt should be near the vertical center, got {y}"
+        );
+        let indent = rows[y].find("Path › ").expect("path row");
+        let indent_width = rows[y][..indent].width();
+        assert_eq!(x, indent_width + "Path › ".width());
+        app.key(Key::Paste("folder/my backup.json".into())).unwrap();
+        let (rows, cursor) = app.frame();
+        let (x, y) = cursor.unwrap();
+        assert_eq!(x, indent_width + "Path › folder/my backup.json".width());
+        assert!(rows[y].contains("Path › folder/my backup.json"));
+        app.key(action("home")).unwrap();
+        let (_, cursor) = app.frame();
+        assert_eq!(cursor.unwrap().0, indent_width + "Path › ".width());
+        app.key(action("esc")).unwrap();
+    }
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn empty_backup_path_keeps_focus_and_shows_feedback() {
+    let (mut app, _rx, root) = test_app();
+    app.size = (80, 24);
+    app.menu("Settings");
+    app.choose(Choice::BackupPath(BackupAction::Export))
+        .unwrap();
+    app.key(action("enter")).unwrap();
+    let (rows, cursor) = app.frame();
+    let (x, y) = cursor.expect("empty path keeps focus");
+    let indent = rows[y].find("Path › ").expect("path row");
+    assert_eq!(x, rows[y][..indent].width() + "Path › ".width());
+    assert!(rows.join("\n").contains("Enter a backup file path"));
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn backup_prompt_handles_small_terminal_sizes() {
+    let (mut app, _rx, root) = test_app();
+    app.menu("Settings");
+    app.choose(Choice::BackupPath(BackupAction::Import))
+        .unwrap();
+    for size in [(1, 1), (12, 6), (24, 8), (40, 12)] {
+        app.size = size;
+        let (rows, cursor) = app.frame();
+        assert_eq!(rows.len(), size.1 as usize);
+        if let Some((x, y)) = cursor {
+            assert!(x < size.0 as usize && y < size.1 as usize);
+        }
+    }
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn extensionless_export_gets_json_and_legacy_backup_imports() {
+    let (mut app, _rx, root) = test_app();
+    app.size = (80, 24);
+    profiles::manage(&app.store, "world add Town localhost 4201").unwrap();
+    let path = root.join("my backup");
+    let json_path = root.join("my backup.json");
+    app.menu("Settings");
+    app.choose(Choice::BackupPath(BackupAction::Export))
+        .unwrap();
+    app.key(Key::Paste(path.to_string_lossy().into_owned()))
+        .unwrap();
+    let preview = app.frame().0.join("\n");
+    assert!(preview.contains("Save as") && preview.contains("my backup.json"));
+    app.key(action("enter")).unwrap();
+    assert!(json_path.exists());
+    assert!(!path.exists());
+
+    // Backups created by older versions may have no extension.
+    std::fs::copy(&json_path, &path).unwrap();
+    app.store.save_worlds(&[]).unwrap();
+    app.choose(Choice::BackupPath(BackupAction::Import))
+        .unwrap();
+    app.key(Key::Paste(path.to_string_lossy().into_owned()))
+        .unwrap();
+    app.key(action("enter")).unwrap();
+    app.key(action("down")).unwrap();
+    app.key(action("enter")).unwrap();
+    assert_eq!(app.store.load_worlds().unwrap().len(), 1);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn tab_suggests_a_json_backup_without_replacing_a_typed_path() {
+    let (mut app, _rx, root) = test_app();
+    app.size = (80, 24);
+    app.menu("Settings");
+    app.choose(Choice::BackupPath(BackupAction::Export))
+        .unwrap();
+    assert!(
+        app.frame()
+            .0
+            .join("\n")
+            .contains("Tab to use ~/mushr-backup.json")
+    );
+    app.key(action("tab")).unwrap();
+    assert_eq!(
+        app.overlay.as_ref().unwrap().edit.text(),
+        "~/mushr-backup.json"
+    );
+    app.key(action("backspace")).unwrap();
+    app.key(action("tab")).unwrap();
+    assert_eq!(
+        app.overlay.as_ref().unwrap().edit.text(),
+        "~/mushr-backup.jso"
+    );
+    let _ = std::fs::remove_dir_all(root);
+}

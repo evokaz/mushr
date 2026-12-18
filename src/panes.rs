@@ -850,7 +850,7 @@ fn safe_filename(value: &str) -> String {
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
-struct PaneMetadata {
+pub(crate) struct PaneMetadata {
     #[serde(default)]
     titles: BTreeMap<String, String>,
     #[serde(default)]

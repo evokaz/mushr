@@ -17,6 +17,19 @@ use std::{
 
 pub const CONFIG_VERSION: u32 = 1;
 
+mod backup;
+
+// Appearance was extended one field at a time. Accept older saved tuples on
+// startup and when transferring a configuration between devices.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Appearance {
+    Current(u8, bool, u16, u16, u16),
+    OutputWidth(u8, bool, u16, u16),
+    InputHeight(u8, bool, u16),
+    Original(u8, bool),
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 #[derive(Default)]
@@ -262,6 +275,25 @@ impl ConfigStore {
     }
     pub fn at_default_location() -> Self {
         Self::new(ConfigPaths::default_location())
+    }
+
+    pub fn load_appearance(&self) -> (u8, bool, u16, u16, u16) {
+        use Appearance::*;
+        let (theme, status, height, output, input) =
+            match read_json(&self.paths.root.join("appearance.json")) {
+                Ok(Current(t, s, h, o, i)) => (t, s, h, o, i),
+                Ok(OutputWidth(t, s, h, o)) => (t, s, h, o, 80),
+                Ok(InputHeight(t, s, h)) => (t, s, h, 80, 80),
+                Ok(Original(t, s)) => (t, s, 1, 80, 80),
+                Err(_) => (36, true, 1, 80, 80),
+            };
+        (
+            theme,
+            status,
+            height.clamp(1, 20),
+            output.max(2),
+            input.max(2),
+        )
     }
 
     pub fn load_worlds(&self) -> io::Result<Vec<WorldProfile>> {
