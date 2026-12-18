@@ -376,7 +376,7 @@ impl App {
                 self.current()?;
                 self.action(command)?
             }
-            "reconnect" => self.reconnect(false)?,
+            "reconnect" => self.reconnect()?,
             "status" => self.action("Toggle status")?,
             "input height" | "input width" | "output width" => {
                 if args.is_empty() {
@@ -426,7 +426,7 @@ impl App {
                             && p.character.as_ref().map(|c| &c.id) == ids.get(1)
                     })
                     .ok_or("Unknown world or character. Use /connect <world> [character]")?;
-                self.request_open(profile, false)?
+                self.open(profile)?
             }
             "switch" => {
                 self.current()?;

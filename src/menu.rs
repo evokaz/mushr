@@ -440,11 +440,11 @@ impl App {
                     .into_iter()
                     .nth(i)
                     .ok_or("World unavailable")?;
-                self.request_open(p, true)?
+                self.open(p)?
             }
             WorldEntry(id, character_id) => {
                 let profile = self.saved_profile(&id, character_id.as_deref())?;
-                self.request_open(profile, true)?;
+                self.open(profile)?;
             }
             Switch(i) => {
                 self.overlay = None;
@@ -784,33 +784,11 @@ impl App {
         Ok(())
     }
 
-    fn reconnect(&mut self, confirm: bool) -> Result<()> {
+    fn reconnect(&mut self) -> Result<()> {
         let session = self.current()?;
         let profile = session.profile.clone();
         let _ = session.tx.try_send(Command::Close);
-        self.request_open(profile, confirm)
-    }
-    fn request_open(&mut self, p: Profile, confirm: bool) -> Result<()> {
-        if confirm
-            && p.world.security == Security::Plain
-            && !matches!(p.login_mode(), mushr::config::LoginMode::Manual)
-        {
-            self.overlay(
-                "Plain TCP exposes your password",
-                vec![
-                    ("Cancel".into(), Choice::Back),
-                    (
-                        "Send credentials over plain TCP".into(),
-                        Choice::Action("accept".into()),
-                    ),
-                ],
-            );
-            self.pending = Some(p);
-        } else {
-            self.open(p)?;
-            self.overlay = None
-        }
-        Ok(())
+        self.open(profile)
     }
     fn switch(&mut self, index: usize) {
         if let Some(s) = self.sessions.get_mut(index) {
@@ -825,10 +803,6 @@ impl App {
             "worlds" => self.menu("Worlds"),
             "help" => self.menu("Keyboard shortcuts"),
             "quick" => self.choose(Choice::Form("Connect", slash::QUICK))?,
-            "accept" => {
-                let p = self.pending.take().ok_or("Select a character")?;
-                self.open(p)?
-            }
             "quit" | "interrupt" => self.overlay(
                 "Quit mushr?",
                 vec![
@@ -859,7 +833,7 @@ impl App {
                 let s = self.current()?;
                 let _ = s.tx.try_send(Command::Close);
             }
-            "reconnect" => self.reconnect(true)?,
+            "reconnect" => self.reconnect()?,
             "hide" => {
                 let s = self.current()?;
                 s.hidden = !s.hidden;
@@ -2111,7 +2085,6 @@ mod tests {
         let app = App {
             offline: InputBuffer::new(),
             recent: mushr::input::CommandHistory::new(100),
-            pending: None,
             controls: Controls::new(&store).unwrap(),
             store,
             sessions: vec![],

@@ -196,7 +196,6 @@ impl Session {
 struct App {
     offline: InputBuffer,
     recent: mushr::input::CommandHistory,
-    pending: Option<Profile>,
     store: ConfigStore,
     controls: Controls,
     sessions: Vec<Session>,
@@ -317,6 +316,7 @@ impl App {
             room: String::new(),
             vitals: String::new(),
         });
+        self.overlay = None;
         Ok(())
     }
     fn event(&mut self, event: Event) {
@@ -407,7 +407,6 @@ fn main() -> io::Result<()> {
     let mut app = App {
         offline: InputBuffer::new(),
         recent: mushr::input::CommandHistory::new(100),
-        pending: None,
         store,
         controls,
         sessions: vec![],
