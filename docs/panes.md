@@ -15,17 +15,18 @@ In **Add alias**, enter `at` for Name and `attack $*` for Template.
 Use `$1` through `$9` for quoted or single-word arguments and `$rest` for all
 arguments after the first. Expansion runs once.
 
-In **List triggers**, use Up and Down to select a trigger.
+In **List aliases** and **List triggers**, use Up and Down to select a rule.
+Editing a disabled alias keeps it disabled.
 
 | Key | Action |
 | --- | --- |
-| Enter | Edit the selected trigger |
+| Enter | Edit the selected rule |
 | Delete | Delete it immediately |
 | d | Disable it |
 | e | Enable it |
-| Shift+Up / Shift+Down | Move it earlier or later in the matching order |
+| Shift+Up / Shift+Down | Move a trigger earlier or later in the matching order |
 
-Higher priorities run first. Ties are resolved by trigger name.
+Only triggers have priorities. Higher priorities run first. Ties are resolved by trigger name.
 
 In **Add trigger**, the default type is literal. Use Left or Right to select
 regex for a regular expression. Enter patterns directly, without surrounding

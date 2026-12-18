@@ -8,6 +8,7 @@ mod slash;
 #[derive(Clone)]
 enum Choice {
     Trigger(String),
+    Alias(String),
     Menu(&'static str),
     Action(String),
     Connect(usize),
@@ -101,6 +102,84 @@ impl App {
                 let _ = session.panes.reload_automation();
             }
         }
+    }
+
+    fn show_aliases(&mut self, selected: Option<&str>) -> Result<()> {
+        let panes = &mut self.current()?.panes;
+        panes.reload_automation()?;
+        let mut items: Items = panes
+            .effective_aliases()
+            .into_iter()
+            .map(|(rule, origin)| {
+                (
+                    format!(
+                        "{} [{} · {origin}] = {}",
+                        rule.name,
+                        if rule.enabled { "enabled" } else { "disabled" },
+                        rule.template
+                    ),
+                    Choice::Alias(rule.name),
+                )
+            })
+            .collect();
+        if items.is_empty() {
+            items.push((
+                "No aliases yet. Choose Add alias to create one.".into(),
+                Choice::Back,
+            ));
+        }
+        let mut previous = 0;
+        if self
+            .overlay
+            .as_ref()
+            .is_some_and(|o| o.title == "Aliases for this connection")
+        {
+            previous = self.overlay.as_ref().unwrap().index;
+            let old = self.overlay.take().unwrap();
+            self.overlay = old.back.map(|p| *p);
+        }
+        self.overlay("Aliases for this connection", items);
+        let page = self.overlay.as_mut().unwrap();
+        page.index = selected
+            .and_then(|name| {
+                page.items
+                    .iter()
+                    .position(|(_, c)| matches!(c, Choice::Alias(n) if n == name))
+            })
+            .unwrap_or_else(|| previous.min(page.items.len() - 1));
+        Ok(())
+    }
+
+    fn require_alias_scope(&self, name: &str) -> Result<()> {
+        let panes = &self
+            .sessions
+            .get(self.active)
+            .ok_or("Connect to a world to manage automation")?
+            .panes;
+        if let Some((_, origin)) = panes
+            .effective_aliases()
+            .iter()
+            .find(|(r, _)| r.name == name)
+            && *origin != panes.edit_scope()
+        {
+            return Err(format!("Switch Rule scope to {origin} to edit this alias"));
+        }
+        Ok(())
+    }
+
+    fn edit_alias(&mut self, name: &str) -> Result<()> {
+        self.require_alias_scope(name)?;
+        let rule = self
+            .current()?
+            .panes
+            .edit_aliases()
+            .iter()
+            .find(|r| r.name == name)
+            .cloned()
+            .ok_or("Alias unavailable")?;
+        self.overlay("Edit alias", vec![]);
+        self.overlay.as_mut().unwrap().fields = Some(form::Form::for_alias(&rule));
+        Ok(())
     }
 
     fn show_triggers(&mut self, selected: Option<&str>) -> Result<()> {
@@ -338,6 +417,7 @@ impl App {
         use Choice::*;
         match c {
             Trigger(name) => self.edit_trigger(&name)?,
+            Alias(name) => self.edit_alias(&name)?,
             Back => self.overlay = self.overlay.take().and_then(|o| o.back.map(|b| *b)),
             Menu(n) => self.menu(n),
             Quit => self.quit = true,
@@ -519,9 +599,16 @@ impl App {
             }
             SaveCharacter(command) => self.save_character_form(&command)?,
             Run(group, cmd) => {
+                if group == "alias list" {
+                    return self.show_aliases(None);
+                }
                 if group == "trigger list" {
                     return self.show_triggers(None);
                 }
+                let editing_alias = self
+                    .overlay
+                    .as_ref()
+                    .is_some_and(|o| o.title == "Edit alias");
                 let editing_trigger = self
                     .overlay
                     .as_ref()
@@ -543,6 +630,16 @@ impl App {
                     self.reload_other_automation(active);
                     msg
                 };
+                if editing_alias {
+                    if let Some(page) = self.overlay.take() {
+                        self.overlay = page.back.map(|p| *p);
+                    }
+                    let selected =
+                        mushr::automation::parse_command(&cmd).map_err(|e| e.to_string())?;
+                    self.show_aliases(selected.get(3).map(String::as_str))?;
+                    self.notice = msg;
+                    return Ok(());
+                }
                 if editing_trigger {
                     if let Some(page) = self.overlay.take() {
                         self.overlay = page.back.map(|p| *p);
@@ -562,7 +659,6 @@ impl App {
                     self.finish_form();
                 }
                 let list_title = match group {
-                    "alias list" => Some("Aliases for this connection"),
                     _ if group.starts_with("alias preview ") => Some("Alias preview"),
                     _ if group.starts_with("trigger preview ") => Some("Trigger preview"),
                     "world list" => Some("List worlds"),
@@ -588,11 +684,7 @@ impl App {
                         lines.push((row, Choice::Back))
                     }
                     if lines.is_empty() {
-                        let empty = match group {
-                            "alias list" => "No aliases yet. Choose Add alias to create one.",
-                            _ => "Empty result",
-                        };
-                        lines.push((empty.into(), Choice::Back));
+                        lines.push(("Empty result".into(), Choice::Back));
                     }
                     self.overlay(list_title.unwrap_or("Details"), lines);
                 } else {
@@ -912,6 +1004,33 @@ impl App {
         }
         if self.overlay.as_ref().is_some_and(|o| o.fields.is_some()) {
             return self.form_key(key, h);
+        }
+        let alias = self
+            .overlay
+            .as_ref()
+            .and_then(|o| match o.items.get(o.index) {
+                Some((_, Choice::Alias(name))) => Some(name.clone()),
+                _ => None,
+            });
+        if let Some(name) = alias {
+            let command = match &key {
+                Key::Action(a) if a == "delete" => Some("remove"),
+                Key::Text('d') => Some("disable"),
+                Key::Text('e') => Some("enable"),
+                _ => None,
+            };
+            if let Some(command) = command {
+                self.require_alias_scope(&name)?;
+                let active = self.active;
+                let msg = self
+                    .current()?
+                    .panes
+                    .command(&format!("alias {command} {}", quoted(&name)))?;
+                self.reload_other_automation(active);
+                self.show_aliases(Some(&name))?;
+                self.notice = msg;
+                return Ok(());
+            }
         }
         let trigger = self
             .overlay
@@ -1530,7 +1649,9 @@ impl App {
                     rows[h - 1] = line;
                     cursor = Some((col, h - 1))
                 } else {
-                    let hint = if matches!(o.items.get(o.index), Some((_, Choice::Trigger(_)))) {
+                    let hint = if matches!(o.items.get(o.index), Some((_, Choice::Alias(_)))) {
+                        " Enter Edit · Del Delete · d Disable · e Enable"
+                    } else if matches!(o.items.get(o.index), Some((_, Choice::Trigger(_)))) {
                         " Enter Edit · Del Delete · d Disable · e Enable · Shift ↑ ↓ Priority"
                     } else if matches!(o.items.get(o.index), Some((_, Choice::WorldEntry(..)))) {
                         "  Enter  Connect    e  Edit    Esc  Back    ↑ ↓  Navigate"

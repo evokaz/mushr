@@ -22,7 +22,6 @@ pub const MENU: &[(&str, &str)] = &[
     ("List aliases", "alias list"),
     ("Add alias", "alias add <name> <template>"),
     ("Preview alias", "alias preview <command>"),
-    ("Remove alias", "alias remove <name>"),
     ("List triggers", "trigger list"),
     (
         "Add trigger",
@@ -186,6 +185,13 @@ impl Panes {
     pub fn edit_aliases(&self) -> &[AliasRule] {
         self.edit_rules().map_or(&[], |r| r.aliases.as_slice())
     }
+    pub fn effective_aliases(&self) -> Vec<(AliasRule, &'static str)> {
+        self.aliases
+            .iter()
+            .map(|rule| (rule.clone(), self.rule_origin(&rule.name, false)))
+            .collect()
+    }
+
     pub fn effective_triggers(&self) -> Vec<(TriggerRule, &'static str)> {
         let mut rules = self
             .registry
@@ -421,26 +427,57 @@ impl Panes {
     }
 
     fn alias_command(&mut self, parts: &[String]) -> Result<String, String> {
+        let validate_name = |name: &String| {
+            if name.is_empty()
+                || name.starts_with('/')
+                || name.contains(char::is_whitespace)
+                || parse_command(name).as_deref() != Ok(std::slice::from_ref(name))
+            {
+                return Err(
+                    "Use a single alias word without a leading slash, quotes or escapes".to_owned(),
+                );
+            }
+            Ok(())
+        };
         match parts.get(1).map(String::as_str) {
             Some("add") if parts.len() >= 4 => {
-                let name = parts[2].clone();
-                if name.is_empty() || name.starts_with('/') || name.contains(char::is_whitespace)
-                    || parse_command(&name).as_deref() != Ok(std::slice::from_ref(&name))
-                {
-                    return Err("Use a single alias word without a leading slash, quotes or escapes".into());
-                }
-                self.modify_scope(|rules| rules.add_alias(AliasRule::new(&name, parts[3..].join(" "))))?;
-                Ok(format!("alias {} saved", name))
+                let name = &parts[2];
+                validate_name(name)?;
+                self.modify_scope(|rules| rules.add_alias(AliasRule::new(name, parts[3..].join(" "))))?;
+                Ok(format!("alias {name} saved"))
             }
-            Some("remove") | Some("del") if parts.len() == 3 => {
-                if !self.edit_aliases().iter().any(|r| r.name == parts[2]) {
-                    return Err(format!("No such alias at {} scope", self.scope));
+            Some(action @ ("remove" | "del" | "enable" | "disable" | "edit"))
+                if (action == "edit" && parts.len() >= 5) || (action != "edit" && parts.len() == 3) => {
+                let name = &parts[2];
+                let index = self.edit_aliases().iter().position(|r| r.name == *name)
+                    .ok_or_else(|| format!("No such alias at {} scope", self.scope))?;
+                match action {
+                    "edit" => {
+                        let new_name = &parts[3];
+                        validate_name(new_name)?;
+                        if new_name != name && self.aliases.iter().any(|r| r.name == *new_name) {
+                            return Err(format!("Alias {new_name} already exists"));
+                        }
+                        self.modify_scope(|rules| {
+                            let rule = &mut rules.aliases[index];
+                            rule.name.clone_from(new_name);
+                            rule.template = parts[4..].join(" ");
+                        })?;
+                        Ok(format!("alias {new_name} saved"))
+                    }
+                    "enable" | "disable" => {
+                        self.modify_scope(|rules| rules.aliases[index].enabled = action == "enable")?;
+                        Ok(format!("alias {name} {action}d"))
+                    }
+                    _ => {
+                        self.modify_scope(|rules| { rules.remove_alias(name); })?;
+                        Ok(format!("alias {name} removed"))
+                    }
                 }
-                let name = parts[2].clone(); self.modify_scope(|rules| { rules.remove_alias(&name); })?; Ok(format!("alias {} removed", name))
             }
             Some("list") => Ok(self.aliases.iter().map(|r| format!("{} = {} [{}]", r.name, r.template, self.rule_origin(&r.name, false))).collect::<Vec<_>>().join("\n")),
             Some("preview") if parts.len() >= 3 => self.expand(&parts[2..].join(" ")),
-            _ => Err("alias syntax: alias add <name> <template> | alias remove <name> | alias list | alias preview <command>".into()),
+            _ => Err("alias syntax: alias add <name> <template> | alias remove <name> | alias enable <name> | alias disable <name> | alias list | alias preview <command>".into()),
         }
     }
 
@@ -1060,6 +1097,21 @@ mod tests {
         assert!(character.edit_aliases().is_empty());
         fs::remove_dir_all(root).unwrap();
     }
+    #[test]
+    fn alias_changes_respect_scope_and_reject_duplicate_names() {
+        let (mut global, root) = panes();
+        global.command("alias add a attack").unwrap();
+        let mut world = Panes::new(&global.store, Some("alpha"), None).unwrap();
+        world.command("alias add b buy").unwrap();
+        assert!(world.command("alias disable a").is_err());
+        assert!(world.command("alias edit a c cast").is_err());
+        assert!(world.command("alias edit b a cast").is_err());
+        world.reload_automation().unwrap();
+        assert_eq!(world.expand("a").unwrap(), "attack");
+        assert_eq!(world.expand("b").unwrap(), "buy");
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn stale_sessions_preserve_other_automation_edits() {
         let (mut first, root) = panes();

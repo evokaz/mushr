@@ -524,3 +524,52 @@ fn trigger_list_shortcuts_follow_the_selected_rule() {
     assert_eq!(rules(&app), original);
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn alias_list_shortcuts_edit_and_toggle_the_selected_alias() {
+    let (mut app, _rx, root) = test_app();
+    app.quick("127.0.0.1:1").unwrap();
+    let panes = &mut app.current().unwrap().panes;
+    panes.command("alias add a attack $*").unwrap();
+    panes.command("alias add b buy $1").unwrap();
+    app.menu("Automation");
+    assert!(
+        !app.overlay
+            .as_ref()
+            .unwrap()
+            .items
+            .iter()
+            .any(|(label, _)| label == "Remove alias")
+    );
+    open_form(&mut app, "List aliases");
+    let press = |app: &mut App, bytes: &[u8]| {
+        let keys = app.controls.feed_raw(bytes, false);
+        app.keys(keys);
+    };
+    press(&mut app, b"\x1b[Bd");
+    assert_eq!(
+        app.current().unwrap().panes.expand("b hat").unwrap(),
+        "b hat"
+    );
+    press(&mut app, b"\r");
+    assert_eq!(app.overlay.as_ref().unwrap().title, "Edit alias");
+    press(&mut app, b"\x1b[Fb\t\x1b[F now\t\r");
+    let panes = &mut app.current().unwrap().panes;
+    panes.reload_automation().unwrap();
+    let rules = panes.edit_aliases();
+    assert_eq!(rules.len(), 2);
+    let edited = rules.iter().find(|r| r.name == "bb").unwrap();
+    assert!(!edited.enabled);
+    assert_eq!(edited.template, "buy $1 now");
+    press(&mut app, b"\x1b[1;2Ae");
+    assert_eq!(
+        app.current().unwrap().panes.expand("bb hat").unwrap(),
+        "buy hat now"
+    );
+    press(&mut app, b"\x1b[3~");
+    let panes = &mut app.current().unwrap().panes;
+    panes.reload_automation().unwrap();
+    assert_eq!(panes.edit_aliases().len(), 1);
+    assert_eq!(panes.expand("a goblin").unwrap(), "attack goblin");
+    std::fs::remove_dir_all(root).unwrap();
+}

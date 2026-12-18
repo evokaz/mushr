@@ -24,6 +24,7 @@ const EXTRA: &[Entry] = &[
     ("Connections", "connections"),
     ("Panes", "panes"),
     ("Automation", "automation"),
+    ("Remove alias", "alias remove <name>"),
     ("Enable trigger", "trigger enable <name>"),
     ("Disable trigger", "trigger disable <name>"),
     ("Trigger priority", "trigger priority <name> <integer>"),

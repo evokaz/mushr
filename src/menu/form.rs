@@ -26,6 +26,7 @@ pub(super) struct Form {
     show_overrides: bool,
     settings: Option<settings_edit::SettingsEdit>,
     loaded_target: Option<String>,
+    alias_original: Option<String>,
 }
 
 pub(super) fn trigger_actions(rule: &mushr::automation::TriggerRule) -> Vec<String> {
@@ -53,6 +54,14 @@ pub(super) fn trigger_actions(rule: &mushr::automation::TriggerRule) -> Vec<Stri
 }
 
 impl Form {
+    pub(super) fn for_alias(rule: &mushr::automation::AliasRule) -> Self {
+        let mut form = Self::new("alias add <name> <template>");
+        form.alias_original = Some(rule.name.clone());
+        form.fields[0].1.set_text(&rule.name);
+        form.fields[1].1.set_text(&rule.template);
+        form
+    }
+
     pub(super) fn for_trigger(
         template: &'static str,
         rule: &mushr::automation::TriggerRule,
@@ -93,6 +102,7 @@ impl Form {
             show_overrides: false,
             settings: None,
             loaded_target: None,
+            alias_original: None,
         }
     }
 
@@ -637,7 +647,17 @@ impl App {
             values[1] = values[0];
         }
         let template = form.template;
-        let command = if let Some(world) = &form.character_world {
+        let command = if let Some(original) = &form.alias_original {
+            if values.len() != 2 || values[0].trim().is_empty() || values[1].trim().is_empty() {
+                return Err("Name and template are required".into());
+            }
+            format!(
+                "alias edit {} {} {}",
+                quoted(original),
+                quoted(values[0]),
+                quoted(values[1])
+            )
+        } else if let Some(world) = &form.character_world {
             let mut args = vec![world.as_str()];
             args.extend(values);
             fields::command(template, &args)?

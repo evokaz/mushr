@@ -99,7 +99,7 @@ with tempfile.TemporaryDirectory() as home, socket.socket() as listener:
             actual = receive_command(connection)
             assert actual == b"attack goblin\r\n", actual
             open_automation()
-            select_action(6)  # Add trigger
+            select_action(5)  # Add trigger
             wait_for(b"Add trigger", b"Pattern", b"Actions")
             key(b"page\t\tpage\tmove:Pages bell\t\r")
             wait_for(b"trigger page saved")
