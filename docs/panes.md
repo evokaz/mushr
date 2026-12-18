@@ -30,8 +30,17 @@ Only triggers have priorities. Higher priorities run first. Ties are resolved by
 
 In **Add trigger**, the default type is literal. Use Left or Right to select
 regex for a regular expression. Enter patterns directly, without surrounding
-quotes. For example, these fields route pages to a separate pane and ring
-the terminal bell.
+quotes. Press **Enter** on **Actions** to open the picker. Use the arrow
+keys to browse actions and read what each one does. Press Enter to add one.
+For **Move to pane** or **Copy to pane**, type a name or use Up and Down to select an existing pane. New panes open
+on the first match. For **Highlight match**, choose a text color and then
+a background. Choose **Done**, then Tab to **Confirm** and press Enter to save.
+
+To remove an action, select its current entry and press Delete. Esc backs out
+of a choice or cancels the picker without changing the form.
+
+You can also type actions directly. This example routes pages to a separate
+pane and rings the terminal bell.
 
 | Field | Value |
 | --- | --- |
@@ -48,6 +57,16 @@ Preview trigger shows matching actions for sample text. GMCP messages match
 as a package name followed by a space and the payload. When using slash commands, double backslashes
 in quoted patterns to preserve a literal backslash through command parsing.
 
+Highlight changes only the first match in each incoming line. For example,
+a literal pattern of `pages you:` with `highlight:yellow,blue` colors those
+words yellow on blue and leaves the rest of the message alone. Use
+`align:left`, `align:center` or `align:right` to position the whole line.
+If several rules set alignment, the first one in priority order wins.
+`border` draws a box around each matching message, including its wrapped
+rows. The box fits the widest row with one space on either side when room
+allows. Alignment positions the whole box. Copies share the formatting. For example, try
+`/trigger add alerts literal WARNING highlight:brightred align:center border bell`.
+
 Once a trigger opens a pane, use **F2 → Panes → Dock pane** to place it
 to the left, right, above or below the main output. The input stays at the
 bottom across the full width. For example, to keep pages on the left and
@@ -57,6 +76,12 @@ chat on the right, run these commands after both panes have opened.
 /pane dock Pages left
 /pane dock Chat right
 ```
+
+Choose **F2 → Panes → Text origin**, select the pane and choose **top** or
+**bottom**. For example, `/pane origin Pages top` starts the first message
+just below the pane title. The default, `bottom`, keeps the newest message
+at the foot of the pane. Both keep messages in chronological order and
+scroll as the pane fills. Each pane remembers its own choice.
 
 Panes docked above the main output share one row. Panes docked below it
 share a separate row above the input. For example, these commands put

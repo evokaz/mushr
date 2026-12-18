@@ -21,7 +21,7 @@ The menu opens with **Worlds** selected. Press Right, then choose **Quick connec
 - **F5** splits the focused pane so you can read older output while new messages arrive. Press F5 again to close the split. **Ctrl+End** returns to the newest messages.
 - **F2** opens the menu. Use Up and Down to choose a category, Right or Tab to browse its actions and Enter to select. Left returns to categories and Escape goes back.
 
-To collect pages in a separate pane, open **F2 → Automation → Add trigger**. Enter `pages` for Name, `literal` for Type, `pages you:` for Pattern and `move:Pages bell` for Actions. Menu fields accept spaces without quotes. The next matching line opens the Pages pane. Type `/pane dock Pages left` to move it beside the main output and press **F6** to cycle between panes.
+To collect pages in a separate pane, open **F2 → Automation → Add trigger**. Enter `pages` for Name, `literal` for Type, `pages you:` for Pattern and press **Enter** on Actions. Choose **Move to pane**, type `Pages`, then press **Enter**. Add **Bell**, select **Done**, then Tab to **Confirm** and press **Enter**. The next matching line opens the Pages pane. Type `/pane dock Pages left` to move it beside the main output and press **F6** to cycle between panes.
 
 Input and main output each wrap at 80 columns by default when space allows. Set their limits independently with `/input width 100` and `/output width 120`. Single-row input scrolls horizontally. With bracketed paste, line breaks become spaces and you can review the result before sending.
 

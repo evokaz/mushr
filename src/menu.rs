@@ -1027,6 +1027,14 @@ impl App {
                 return self.action("quit");
             }
             if a == "esc" {
+                if self
+                    .overlay
+                    .as_ref()
+                    .and_then(|o| o.fields.as_ref())
+                    .is_some_and(|f| f.picking_trigger_action())
+                {
+                    return self.form_key(key, h);
+                }
                 return self.choose(Choice::Back);
             }
             if a == "history" && self.overlay.as_ref().is_some_and(|o| o.history) {

@@ -118,6 +118,13 @@ fn spec(cmd: &str) -> Option<(&'static str, Vec<Spec>)> {
             "pane split",
             vec![positional("Direction (h or v)"), optional("Name?")],
         ),
+        "pane origin <name> <top|bottom>" => (
+            "pane origin",
+            vec![
+                positional("Name"),
+                positional("Text starts at (top or bottom)"),
+            ],
+        ),
         "pane dock <name> <left|right|above|below>" => (
             "pane dock",
             vec![
@@ -149,6 +156,7 @@ pub(super) fn choices(template: &str, label: &str) -> Option<&'static [&'static 
         "Log transcripts" => &["off", "on"],
         "Type (literal or regex)" => &["literal", "regex"],
         "Direction (h or v)" => &["h", "v"],
+        "Text starts at (top or bottom)" => &["top", "bottom"],
         "Position (left, right, above or below)" => &["left", "right", "above", "below"],
         "Case (sensitive or insensitive)" => &["sensitive", "insensitive"],
         "Scope (global, world or character)" => &["global", "world", "character"],

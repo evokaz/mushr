@@ -2,6 +2,8 @@ use super::*;
 use mushr::config::LoginMode;
 #[path = "pane_edit.rs"]
 mod pane_edit;
+#[path = "trigger_picker.rs"]
+mod trigger_picker;
 pub(super) use pane_edit::{requires_rule, targets as rule_targets};
 #[path = "profile_edit.rs"]
 mod profile_edit;
@@ -27,6 +29,7 @@ pub(super) struct Form {
     settings: Option<settings_edit::SettingsEdit>,
     loaded_target: Option<String>,
     alias_original: Option<String>,
+    trigger_picker: Option<trigger_picker::TriggerPicker>,
 }
 
 pub(super) fn trigger_actions(rule: &mushr::automation::TriggerRule) -> Vec<String> {
@@ -34,6 +37,8 @@ pub(super) fn trigger_actions(rule: &mushr::automation::TriggerRule) -> Vec<Stri
     rule.actions
         .iter()
         .map(|action| match action {
+            A::Align(alignment) => format!("align:{}", alignment.as_str()),
+            A::Border => "border".into(),
             A::Bell => "bell".into(),
             A::Hide => "hide".into(),
             A::Activity => "activity".into(),
@@ -103,6 +108,7 @@ impl Form {
             settings: None,
             loaded_target: None,
             alias_original: None,
+            trigger_picker: None,
         }
     }
 
@@ -118,6 +124,17 @@ impl Form {
 
     pub(super) fn for_app(template: &'static str, app: &App) -> Self {
         let mut form = Self::new(template);
+        if template.starts_with("pane origin ")
+            && let Some(session) = app.sessions.get(app.active)
+        {
+            let panes = &session.panes;
+            let name = panes.active();
+            form.fields[0].1.set_text(name);
+            if let Some(origin) = pane_edit::value(template, panes, name) {
+                form.fields[1].1.set_text(&origin);
+            }
+            return form;
+        }
         let value = if template.starts_with("input height ") {
             Some(app.input_height.to_string())
         } else if template.starts_with("output width ") {
@@ -185,6 +202,10 @@ impl Form {
             .is_some_and(|&i| self.fields[i].0 == "Password")
     }
 
+    pub(super) fn picking_trigger_action(&self) -> bool {
+        self.trigger_picker.is_some()
+    }
+
     pub(super) fn mask_password(&mut self) {
         self.password_view = PasswordView::Hidden;
     }
@@ -222,6 +243,12 @@ impl Form {
             };
             return format!(" {}  {hint}", key.to_uppercase());
         }
+        if let Some(picker) = &self.trigger_picker {
+            return picker.hint();
+        }
+        if self.template.starts_with("trigger add ") && self.focus == self.visible_fields().len() {
+            return " Enter to save this trigger".into();
+        }
         self.default_hint().into()
     }
 
@@ -233,8 +260,10 @@ impl Form {
                 0 => " Name this trigger. Reusing a name replaces the rule in this scope.",
                 1 => " ← → Choose literal text or a regular expression",
                 2 => " Enter the pattern without quotes. Example   pages you:",
-                _ => " Actions   bell  hide  activity  highlight:red  move:Pages  copy:Chat",
+                _ => " Enter to choose actions, colors, pane destinations and formatting",
             }
+        } else if self.template.starts_with("pane origin ") {
+            " ← → Choose a pane and where its first message appears. New messages stay in order."
         } else if self.template.starts_with("scope ") {
             " ← → Choose which rules to edit. Character overrides world, then global."
         } else if self.template.starts_with("alias preview ") {
@@ -462,6 +491,9 @@ impl Form {
         width: usize,
         accent: &str,
     ) -> Option<(usize, usize)> {
+        if let Some(picker) = &self.trigger_picker {
+            return picker.draw(rows, width, accent);
+        }
         let height = rows.len();
         let start = self.start(height);
         let mut cursor = None;
@@ -526,6 +558,12 @@ impl Form {
                     };
                     line = clip(&format!("{prefix}‹ {text} ›"), width);
                 }
+                if self.template.starts_with("trigger add ")
+                    && index == 3
+                    && editor.text().is_empty()
+                {
+                    line = clip(&format!("{prefix}Enter to choose actions"), width);
+                }
                 if selected {
                     if fields::choices(self.template, label).is_none() {
                         cursor = Some((col, y));
@@ -582,6 +620,34 @@ impl App {
         let panes = self.sessions.get(self.active).map(|s| &s.panes);
         let o = self.overlay.as_mut().unwrap();
         let form = o.fields.as_mut().unwrap();
+        if let Some(picker) = &mut form.trigger_picker {
+            match picker.key(key) {
+                Some(true) => {
+                    let value = picker.value();
+                    form.fields[3].1.set_text(&value);
+                    form.trigger_picker = None;
+                }
+                Some(false) => form.trigger_picker = None,
+                None => {}
+            }
+            return Ok(());
+        }
+        if form.template.starts_with("trigger add ")
+            && form.focus == 3
+            && matches!(&key, Key::Action(a) if a == "enter")
+        {
+            let mut picker = trigger_picker::TriggerPicker::new(form.fields[3].1.text())?;
+            if let Some(panes) = panes {
+                picker.destinations = panes
+                    .layout()
+                    .pane_ids()
+                    .filter(|&id| id != "main")
+                    .map(str::to_owned)
+                    .collect();
+            }
+            form.trigger_picker = Some(picker);
+            return Ok(());
+        }
         if matches!(&key, Key::Action(a) if a == "hide") && form.password_focused() {
             return form.toggle_password(&self.store);
         }

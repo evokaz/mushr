@@ -3,8 +3,8 @@
 use crate::{
     ansi::Cell,
     automation::{
-        AliasRule, AliasTable, AutomationRegistry, TriggerAction, TriggerPattern, TriggerRule,
-        parse_command,
+        AliasRule, AliasTable, AutomationRegistry, TextAlignment, TriggerAction, TriggerPattern,
+        TriggerRule, parse_command,
     },
     buffer::Scrollback,
     config::ConfigStore,
@@ -54,9 +54,19 @@ pub const MENU: &[(&str, &str)] = &[
     ("Save pane settings", "save"),
     ("Reload settings", "reload"),
     ("Dock pane", "pane dock <name> <left|right|above|below>"),
+    ("Text origin", "pane origin <name> <top|bottom>"),
 ];
 
 const DEFAULT_SCROLLBACK: usize = 2_000;
+
+/// Where short blocks of pane output are anchored.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TextOrigin {
+    Top,
+    #[default]
+    Bottom,
+}
 
 pub struct Panes {
     store: ConfigStore,
@@ -74,6 +84,7 @@ pub struct Panes {
     hidden: BTreeMap<String, bool>,
     timestamps: bool,
     history_views: BTreeSet<String>,
+    origins: BTreeMap<String, TextOrigin>,
     drag: Option<view::Drag>,
     copy: std::cell::RefCell<view::CopyState>,
     scope: String,
@@ -123,6 +134,7 @@ impl Panes {
             hidden: metadata.hidden,
             timestamps: metadata.timestamps,
             history_views: metadata.history_views,
+            origins: metadata.origins,
             drag: None,
             copy: Default::default(),
             scope: if character.is_some() {
@@ -301,6 +313,10 @@ impl Panes {
                 }
             }
         })
+    }
+
+    pub fn text_origin(&self, pane: &str) -> TextOrigin {
+        self.origins.get(pane).copied().unwrap_or_default()
     }
 
     pub fn title(&self, pane: &str) -> Option<&str> {
@@ -505,13 +521,7 @@ impl Panes {
                 if !matches!(parts[3].as_str(),"regex"|"literal"){return Err("Use literal or regex".into())}
                 let pattern = if parts[3].eq_ignore_ascii_case("regex") { TriggerPattern::Regex(parts[4].clone()) } else { TriggerPattern::Literal(parts[4].clone()) };
                 let (enabled, case_sensitive, priority, suppress) = parse_trigger_settings(&parts[5..])?;
-                let actions = parse_actions(&parts[5..]);
-                if actions.is_empty() || parts[5..].iter().filter(|s|!matches!(s.split_once('=').map(|p|p.0),Some("case"|"priority"|"enabled"|"suppress"))).count()!=actions.len(){return Err("Use bell hide activity highlight:color move:pane or copy:pane".into())}
-                for action in &actions{match action{
-                TriggerAction::MoveTo(name)|TriggerAction::CopyTo(name) if name.trim().is_empty()||name=="main"=>return Err("Choose a spawn name".into()),
-                TriggerAction::Highlight{foreground,background} if foreground.iter().chain(background).any(|s|s.split('+').any(|v|color_code(v).is_none()))=>return Err("Invalid highlight color or attribute".into()),
-                _=>{}
-                }}
+                let actions = parse_actions(&parts[5..])?;
                 let name = parts[2].clone();
                 self.modify_scope(|rules| rules.add_trigger(TriggerRule { name: name.clone(), enabled, pattern, case_sensitive, priority, actions, suppress }))?;
                 Ok(format!("trigger {} saved", name))
@@ -537,7 +547,7 @@ impl Panes {
                     format!("{} [{state}, {origin}] {kind} {pattern} → {actions}", rule.name)
                 }).collect::<Vec<_>>().join("\n"))
             }
-            _ => Err("trigger syntax: trigger add <name> literal|regex <pattern> [bell|hide|activity|move:name|copy:name|highlight:fg] | trigger enable|disable <name> | trigger priority <name> <n> | trigger case <name> sensitive|insensitive | trigger suppress <name> on|off | trigger preview <text>".into()),
+            _ => Err("trigger syntax: trigger add <name> literal|regex <pattern> [bell|hide|activity|move:name|copy:name|highlight:fg|align:left/center/right|border] | trigger enable|disable <name> | trigger priority <name> <n> | trigger case <name> sensitive|insensitive | trigger suppress <name> on|off | trigger preview <text>".into()),
         }
     }
 
@@ -547,6 +557,19 @@ impl Panes {
 self.reset_state();Ok("Layout reset".into())},
             Some("limit") if parts.len()==3=>{
 self.scrollback_limit=parts[2].parse::<usize>().ok().filter(|n|*n>0).ok_or("Enter positive line limit")?;self.router.set_capacity(self.scrollback_limit);Ok("Scrollback limit updated".into())},
+            Some("origin") if parts.len() == 4 => {
+                let pane = &parts[2];
+                if !self.layout.contains(pane) {
+                    return Err("Select an existing pane".into());
+                }
+                let origin = match parts[3].as_str() {
+                    "top" => TextOrigin::Top,
+                    "bottom" => TextOrigin::Bottom,
+                    _ => return Err("Choose top or bottom".into()),
+                };
+                self.origins.insert(pane.clone(), origin);
+                Ok(format!("{pane} text starts at the {}", parts[3]))
+            }
             Some("dock") if parts.len() == 4 => {
                 use crate::layout::SplitSide;
                 let pane = &parts[2];
@@ -579,7 +602,7 @@ Ok("Swapped".into())},
             }
             Some("remove") if parts.len() == 3 => {
  if parts[2]=="main"||self.registry.effective(self.world.as_deref(),self.character.as_deref()).triggers.iter().flat_map(|t|&t.actions).any(|a|matches!(a,TriggerAction::CopyTo(s)|TriggerAction::MoveTo(s) if s==&parts[2])){return Err("Cannot delete main or a pane referenced by a trigger".into())}
-            self.router.remove_spawn(&parts[2]);self.hidden.remove(&parts[2]);self.history_views.remove(&parts[2]);self.titles.remove(&parts[2]);self.layout.remove(&parts[2]).map_err(|e| e.to_string())?;
+            self.origins.remove(&parts[2]);self.router.remove_spawn(&parts[2]);self.hidden.remove(&parts[2]);self.history_views.remove(&parts[2]);self.titles.remove(&parts[2]);self.layout.remove(&parts[2]).map_err(|e| e.to_string())?;
 self.next();
  Ok(parts[2].clone()) }
             Some("hide") if parts.len() == 3 => {
@@ -607,7 +630,7 @@ self.layout.resize_split(&self.active, ratio).map_err(|e| e.to_string())?;
  self.next();
 Ok(self.active.clone()) }
             Some("list") => Ok(self.layout.pane_ids().map(str::to_owned).collect::<Vec<_>>().join(" ")),
-            _ => Err("pane syntax: pane dock <name> <left|right|above|below> | pane split <h|v> [name] | pane remove <name> | pane hide <name> | pane reopen <name> | pane title <name> <title> | pane move <name> | pane resize <ratio> | pane history | pane next | pane list".into()),
+            _ => Err("pane syntax: pane origin <name> <top|bottom> | pane dock <name> <left|right|above|below> | pane split <h|v> [name] | pane remove <name> | pane hide <name> | pane reopen <name> | pane title <name> <title> | pane move <name> | pane resize <ratio> | pane history | pane next | pane list".into()),
         }
     }
 
@@ -685,6 +708,7 @@ Ok(self.active.clone()) }
         self.layout = Layout::single("main");
         self.hidden.clear();
         self.titles.clear();
+        self.origins.clear();
         self.history_views.clear()
     }
     fn refresh_automation(&mut self) -> Result<(), String> {
@@ -724,6 +748,7 @@ Ok(self.active.clone()) }
             titles: self.titles.clone(),
             hidden: self.hidden.clone(),
             history_views: self.history_views.clone(),
+            origins: self.origins.clone(),
             timestamps: self.timestamps,
             scrollback_limit: Some(self.scrollback_limit),
         };
@@ -835,6 +860,8 @@ struct PaneMetadata {
     #[serde(default)]
     timestamps: bool,
     #[serde(default)]
+    origins: BTreeMap<String, TextOrigin>,
+    #[serde(default)]
     scrollback_limit: Option<usize>,
 }
 
@@ -922,6 +949,8 @@ fn set_trigger(
 }
 fn action_name(a: &TriggerAction) -> String {
     match a {
+        TriggerAction::Align(value) => format!("Align {}", value.as_str()),
+        TriggerAction::Border => "Border".into(),
         TriggerAction::Bell => "Bell".into(),
         TriggerAction::Activity => "Mark activity".into(),
         TriggerAction::Hide => "Hide from main".into(),
@@ -939,41 +968,71 @@ fn action_name(a: &TriggerAction) -> String {
         }
     }
 }
-fn parse_actions(parts: &[String]) -> Vec<TriggerAction> {
-    parts
-        .iter()
-        .filter_map(|part| {
-            if part == "bell" {
-                Some(TriggerAction::Bell)
-            } else if part == "hide" {
-                Some(TriggerAction::Hide)
-            } else if part == "activity" {
-                Some(TriggerAction::Activity)
-            } else if let Some(name) = part
-                .strip_prefix("move:")
-                .or_else(|| part.strip_prefix("move="))
-            {
-                Some(TriggerAction::MoveTo(name.to_owned()))
-            } else if let Some(name) = part
-                .strip_prefix("copy:")
-                .or_else(|| part.strip_prefix("copy="))
-            {
-                Some(TriggerAction::CopyTo(name.to_owned()))
-            } else {
-                part.strip_prefix("highlight:")
-                    .or_else(|| part.strip_prefix("highlight="))
-                    .map(|s| {
-                        let (fg, bg) = s
-                            .split_once(',')
-                            .map_or((s, None), |(fg, bg)| (fg, Some(bg.to_owned())));
-                        TriggerAction::Highlight {
-                            foreground: Some(fg.into()),
-                            background: bg,
-                        }
+fn parse_actions(parts: &[String]) -> Result<Vec<TriggerAction>, String> {
+    let mut actions = Vec::new();
+    let mut aligned = false;
+    for part in parts {
+        if matches!(
+            part.split_once('=').map(|p| p.0),
+            Some("case" | "priority" | "enabled" | "suppress")
+        ) {
+            continue;
+        }
+        let action = match part.as_str() {
+            "bell" => TriggerAction::Bell,
+            "hide" => TriggerAction::Hide,
+            "activity" => TriggerAction::Activity,
+            "border" => TriggerAction::Border,
+            _ => match part.split_once([':', '=']) {
+                Some(("align", value)) => {
+                    if aligned {
+                        return Err("Choose just one alignment per trigger".into());
+                    }
+                    aligned = true;
+                    TriggerAction::Align(match value {
+                        "left" => TextAlignment::Left,
+                        "center" => TextAlignment::Center,
+                        "right" => TextAlignment::Right,
+                        _ => return Err("Choose align:left, align:center or align:right".into()),
                     })
-            }
-        })
-        .collect()
+                }
+                Some((kind @ ("move" | "copy"), name)) => {
+                    if name.trim().is_empty() || name == "main" {
+                        return Err("Choose a spawn name".into());
+                    }
+                    if kind == "move" {
+                        TriggerAction::MoveTo(name.into())
+                    } else {
+                        TriggerAction::CopyTo(name.into())
+                    }
+                }
+                Some(("highlight", colors)) => {
+                    let (fg, bg) = colors
+                        .split_once(',')
+                        .map_or((colors, None), |(fg, bg)| (fg, Some(bg)));
+                    if fg.split('+').any(|v| color_code(v).is_none())
+                        || bg.is_some_and(|v| background_code(v).is_none())
+                    {
+                        return Err("Invalid highlight color or attribute".into());
+                    }
+                    TriggerAction::Highlight {
+                        foreground: Some(fg.into()),
+                        background: bg.map(str::to_owned),
+                    }
+                }
+                _ => {
+                    return Err(format!(
+                        "Unknown action {part}. Use bell, hide, activity, highlight:color, move:pane, copy:pane, align:center or border"
+                    ));
+                }
+            },
+        };
+        actions.push(action);
+    }
+    if actions.is_empty() {
+        return Err("Choose at least one trigger action".into());
+    }
+    Ok(actions)
 }
 fn highlight_style(range: &crate::routing::HighlightRange) -> String {
     let mut style = String::new();
@@ -998,6 +1057,7 @@ fn color_code(color: &str) -> Option<u8> {
         "underline" => Some(4),
         "reverse" => Some(7),
         "strike" => Some(9),
+        "default" => Some(39),
         "black" => Some(30),
         "red" => Some(31),
         "green" => Some(32),
@@ -1018,13 +1078,42 @@ fn color_code(color: &str) -> Option<u8> {
     }
 }
 fn background_code(color: &str) -> Option<u8> {
-    color_code(color).map(|code| code.saturating_add(10))
+    color_code(color)
+        .filter(|code| *code >= 30)
+        .map(|code| code + 10)
 }
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::config::{ConfigPaths, ConfigStore};
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn formatted_trigger_survives_reload_and_preserves_copied_text() {
+        let (mut p, root) = panes();
+        p.command("trigger add notice literal alert highlight:yellow,blue align:center border copy:Alerts bell priority=5").unwrap();
+        p.command("trigger add fallback literal alert align:right")
+            .unwrap();
+        assert!(
+            p.command("trigger add notice literal alert align:middle")
+                .is_err()
+        );
+        p.reload_automation().unwrap();
+        let preview = p.command("trigger preview alert").unwrap();
+        assert!(
+            preview
+                .contains("Highlight yellow on blue, Align center, Border, Copy to Alerts, Bell")
+        );
+        assert!(p.line(cells("An alert!")).0);
+        for buffer in [p.router.main(), p.router.spawn("Alerts").unwrap()] {
+            let line = buffer.visible(1).next().unwrap();
+            assert_eq!(line.text(), "An alert!");
+            assert_eq!(line.alignment, TextAlignment::Center);
+            assert!(line.border);
+            assert_eq!((line.highlights[0].start, line.highlights[0].end), (3, 8));
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn moving_a_trigger_breaks_ties_without_renumbering_unrelated_rules() {

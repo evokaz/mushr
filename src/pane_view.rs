@@ -40,7 +40,7 @@ impl CopyView {
         if let Some(lines) = panes.scrollback(&self.pane) {
             let offset = if self.live { 0 } else { lines.offset() };
             for (i, line) in lines.visible_at(usize::MAX, 0).enumerate() {
-                rows.extend(wrap_line(line, w, panes.timestamps, self.limit));
+                rows.extend(wrap_line(line, w, h, panes.timestamps, self.limit));
                 if i + 1 == lines.len() - offset {
                     end = rows.len();
                 }
@@ -54,9 +54,18 @@ impl CopyView {
         }
         let top = end.saturating_sub(h);
         if end < h {
-            rows.splice(..0, (end..h).map(|_| " ".repeat(w)));
+            if panes.text_origin(&self.pane) == TextOrigin::Top {
+                rows.splice(end..end, (end..h).map(|_| " ".repeat(w)));
+            } else {
+                rows.splice(..0, (end..h).map(|_| " ".repeat(w)));
+            }
         }
-        let (x, y) = press.map_or((0, h - 1), |(x, y)| {
+        let initial_row = if panes.text_origin(&self.pane) == TextOrigin::Top {
+            end.min(h).saturating_sub(1)
+        } else {
+            h - 1
+        };
+        let (x, y) = press.map_or((0, initial_row), |(x, y)| {
             (x - self.rect.x as usize, y - self.rect.y as usize)
         });
         CopySelection {
@@ -354,26 +363,22 @@ impl Panes {
                 let historical = if split { (h - 2) / 2 } else { h - 1 };
                 let limit = (pane == "main").then_some(output_width.max(2).min(w));
                 let prompt = if pane == "main" { partial } else { &[] };
+                let display = PaneDisplay {
+                    width: w,
+                    timestamps: self.timestamps,
+                    limit,
+                    origin: self.text_origin(&pane),
+                };
                 draw_lines(
                     &mut output[1..=historical],
                     lines,
                     offset,
-                    w,
                     if offset == 0 && !split { prompt } else { &[] },
-                    self.timestamps,
-                    limit,
+                    display,
                 );
                 if split {
                     output[historical + 1] = header(" Live", w, false);
-                    draw_lines(
-                        &mut output[historical + 2..h],
-                        lines,
-                        0,
-                        w,
-                        prompt,
-                        self.timestamps,
-                        limit,
-                    )
+                    draw_lines(&mut output[historical + 2..h], lines, 0, prompt, display)
                 }
             }
             // Save layout and the redacted prompt. Snapshot history only on entry.
@@ -618,15 +623,27 @@ fn styled_row(label: &str, w: usize, style: &str) -> String {
     s.push_str("\x1b[0m");
     s
 }
+#[derive(Clone, Copy)]
+struct PaneDisplay {
+    width: usize,
+    timestamps: bool,
+    limit: Option<usize>,
+    origin: TextOrigin,
+}
+
 fn draw_lines(
     out: &mut [String],
     lines: &Scrollback<StyledLine>,
     offset: usize,
-    w: usize,
     prompt: &[Cell],
-    time: bool,
-    limit: Option<usize>,
+    display: PaneDisplay,
 ) {
+    let PaneDisplay {
+        width: w,
+        timestamps: time,
+        limit,
+        origin,
+    } = display;
     if out.is_empty() {
         return;
     }
@@ -643,14 +660,25 @@ fn draw_lines(
         if end == 0 {
             break;
         }
-        append(out, &mut end, wrap_line(line, w, time, limit));
+        append(out, &mut end, wrap_line(line, w, out.len(), time, limit));
+    }
+    if origin == TextOrigin::Top {
+        out.rotate_left(end);
     }
 }
 
-fn wrap_line(line: &StyledLine, w: usize, time: bool, limit: Option<usize>) -> Vec<String> {
+fn wrap_line(
+    line: &StyledLine,
+    w: usize,
+    height: usize,
+    time: bool,
+    limit: Option<usize>,
+) -> Vec<String> {
     let mut parser = crate::ansi::Parser::default();
     parser.feed(line.raw.as_bytes());
-    let prefix = if time && limit.unwrap_or(w) >= 12 {
+    // Keep at least one row of text visible in a shallow split.
+    let border = line.border && height >= 3;
+    let prefix = if time && limit.unwrap_or(w).min(w) >= if border { 16 } else { 12 } {
         format!(
             "{:02}:{:02}:{:02} ",
             line.timestamp / 3600 % 24,
@@ -660,7 +688,15 @@ fn wrap_line(line: &StyledLine, w: usize, time: bool, limit: Option<usize>) -> V
     } else {
         String::new()
     };
-    wrap(parser.partial(), &line.highlights, w, limit, prefix)
+    wrap_formatted(
+        parser.partial(),
+        &line.highlights,
+        w,
+        limit,
+        prefix,
+        line.alignment,
+        border,
+    )
 }
 fn append(out: &mut [String], end: &mut usize, rows: Vec<String>) {
     for line in rows.into_iter().rev().take(*end) {
@@ -673,20 +709,58 @@ fn wrap(
     ranges: &[crate::routing::HighlightRange],
     w: usize,
     limit: Option<usize>,
-    mut row: String,
+    row: String,
 ) -> Vec<String> {
+    wrap_formatted(
+        cells,
+        ranges,
+        w,
+        limit,
+        row,
+        crate::automation::TextAlignment::Left,
+        false,
+    )
+}
+
+fn wrap_formatted(
+    cells: &[Cell],
+    ranges: &[crate::routing::HighlightRange],
+    w: usize,
+    limit: Option<usize>,
+    mut row: String,
+    alignment: crate::automation::TextAlignment,
+    border: bool,
+) -> Vec<String> {
+    if w == 0 {
+        return vec![String::new()];
+    }
+    let text: String = cells.iter().map(|c| c.ch).collect();
+    let outer = limit.unwrap_or(w).min(w).max(1);
+    // At very narrow widths there is no room for both borders and text.
+    let border =
+        border && outer >= 3 && (outer > 3 || text.graphemes(true).all(|g| g.width() <= 1));
+    // Drop padding before sacrificing a wide character in a narrow split.
+    let padding = usize::from(
+        border && (outer >= 6 || (outer == 5 && text.graphemes(true).all(|g| g.width() <= 1))),
+    );
+    let columns = if border {
+        outer - 2 - 2 * padding
+    } else {
+        outer
+    };
+    if row.width() > columns {
+        row.clear();
+    }
     let mut used = row.width();
     let mut rows = vec![];
     let mut style = String::new();
-    let text: String = cells.iter().map(|c| c.ch).collect();
     let mut index = 0;
     let mut word_start = true;
-    let columns = limit.unwrap_or(w);
     for (byte, g) in text.grapheme_indices(true) {
         let cell = &cells[index];
         index += g.chars().count();
         let cw = g.width();
-        if cw > w {
+        if cw > columns {
             continue;
         }
         // Measure once per word. Keep original byte offsets for highlights.
@@ -698,15 +772,13 @@ fn wrap(
             && text[byte..]
                 .split_whitespace()
                 .next()
-                .is_some_and(|word| word.width() > columns - used);
+                .is_some_and(|word| word.width() > columns.saturating_sub(used));
         word_start = space;
         if limit.is_some() && space && used == columns {
             continue;
         }
         if move_word || used + cw > columns {
-            row.push_str("\x1b[0m");
-            row.push_str(&" ".repeat(w - used));
-            rows.push(std::mem::take(&mut row));
+            rows.push((std::mem::take(&mut row), used));
             used = 0;
             style.clear()
         }
@@ -723,10 +795,42 @@ fn wrap(
         row.push_str(g);
         used += cw;
     }
-    row.push_str("\x1b[0m");
-    row.push_str(&" ".repeat(w - used));
-    rows.push(row);
-    rows
+    rows.push((row, used));
+
+    // Measure visible cells before adding ANSI resets, padding and box edges.
+    // Align the whole box first, then align shorter rows inside it.
+    let offset = |space| match alignment {
+        TextAlignment::Left => 0,
+        TextAlignment::Center => space / 2,
+        TextAlignment::Right => space,
+    };
+    let mut output = Vec::with_capacity(rows.len() + 2 * usize::from(border));
+    if border {
+        let widest = rows.iter().map(|(_, width)| *width).max().unwrap_or(0);
+        let left = offset(columns - widest);
+        let before = " ".repeat(left);
+        let after = " ".repeat(w - widest - 2 * padding - 2 - left);
+        let edge = "─".repeat(widest + 2 * padding);
+        output.push(format!("{before}┌{edge}┐{after}"));
+        for (content, used) in rows {
+            let spare = widest - used;
+            let indent = offset(spare);
+            let start = " ".repeat(padding + indent);
+            let end = " ".repeat(padding + spare - indent);
+            output.push(format!("{before}│{start}{content}\x1b[0m{end}│{after}"));
+        }
+        output.push(format!("{before}└{edge}┘{after}"));
+    } else {
+        for (content, used) in rows {
+            let left = offset(columns - used);
+            output.push(format!(
+                "{}{content}\x1b[0m{}",
+                " ".repeat(left),
+                " ".repeat(w - used - left)
+            ));
+        }
+    }
+    output
 }
 
 #[cfg(test)]
@@ -937,6 +1041,37 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap()
     }
     #[test]
+    fn pane_text_origin_is_independent_and_persists() {
+        let root = std::env::temp_dir().join(format!("mushr-origin-{}", std::process::id()));
+        let store = ConfigStore::new(ConfigPaths::new(&root));
+        let mut panes = Panes::new(&store, None, None).unwrap();
+        panes.command("pane split v pages").unwrap();
+        assert_eq!(panes.text_origin("pages"), TextOrigin::Bottom);
+        panes.command("pane origin pages top").unwrap();
+        assert!(panes.command("pane origin missing top").is_err());
+        assert!(panes.command("pane origin pages sideways").is_err());
+        panes
+            .router
+            .ensure_spawn("pages")
+            .push(StyledLine::from_ansi("first"));
+        panes
+            .router
+            .ensure_spawn("pages")
+            .push(StyledLine::from_ansi("second"));
+        let rows = panes.render(80, 10, &[]);
+        let first = rows.iter().position(|row| row.contains("first")).unwrap();
+        let second = rows.iter().position(|row| row.contains("second")).unwrap();
+        assert_eq!((first, second), (1, 2));
+        panes.command("pane move pages").unwrap();
+        assert!(panes.start_copy());
+        panes.copy_motion("V");
+        assert_eq!(panes.take_copy(), "second");
+        let restored = Panes::new(&store, None, None).unwrap();
+        assert_eq!(restored.text_origin("pages"), TextOrigin::Top);
+        assert_eq!(restored.text_origin("main"), TextOrigin::Bottom);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
     fn word_wrap_pads_to_pane_width() {
         let mut p = crate::ansi::Parser::default();
         p.feed(b"one two three abcdefg");
@@ -960,5 +1095,86 @@ mod tests {
         assert_eq!(rows.len(), 2);
         assert!(rows[1].contains("\x1b[34m"));
         assert_eq!(strip_ansi(&rows[1]), "界e\u{301}  ");
+    }
+    #[test]
+    fn tiny_panes_prefer_the_message_to_its_border() {
+        let mut line = StyledLine::plain("界");
+        line.border = true;
+        for (width, height) in [(3, 5), (10, 1)] {
+            let rows = wrap_line(&line, width, height, false, None);
+            assert_eq!(rows.len(), 1);
+            assert_eq!(strip_ansi(&rows[0]).trim(), "界");
+        }
+    }
+
+    #[test]
+    fn formats_borders_and_alignment_with_unicode() {
+        let mut parser = crate::ansi::Parser::default();
+        parser.feed("\x1b[34m界ab".as_bytes());
+        let rows = wrap_formatted(
+            parser.partial(),
+            &[],
+            16,
+            Some(12),
+            String::new(),
+            crate::automation::TextAlignment::Center,
+            true,
+        );
+        assert_eq!(
+            rows.iter().map(|row| strip_ansi(row)).collect::<Vec<_>>(),
+            ["  ┌──────┐      ", "  │ 界ab │      ", "  └──────┘      "]
+        );
+        assert!(rows[1].contains("\x1b[34m"));
+        let rows = wrap_formatted(
+            parser.partial(),
+            &[],
+            8,
+            None,
+            String::new(),
+            crate::automation::TextAlignment::Right,
+            false,
+        );
+        assert_eq!(strip_ansi(&rows[0]), "    界ab");
+    }
+
+    #[test]
+    fn wrapped_border_fits_widest_unicode_line() {
+        let mut parser = crate::ansi::Parser::default();
+        parser.feed("界abcd ef".as_bytes());
+        let rows = wrap_formatted(
+            parser.partial(),
+            &[],
+            12,
+            Some(10),
+            String::new(),
+            crate::automation::TextAlignment::Left,
+            true,
+        );
+        assert_eq!(
+            rows.iter().map(|row| strip_ansi(row)).collect::<Vec<_>>(),
+            [
+                "┌────────┐  ",
+                "│ 界abcd │  ",
+                "│ ef     │  ",
+                "└────────┘  "
+            ]
+        );
+    }
+
+    #[test]
+    fn border_keeps_wide_character_visible_in_narrow_pane() {
+        let mut parser = crate::ansi::Parser::default();
+        parser.feed("界".as_bytes());
+        let rows = wrap_formatted(
+            parser.partial(),
+            &[],
+            4,
+            None,
+            String::new(),
+            crate::automation::TextAlignment::Left,
+            true,
+        );
+        assert!(rows.iter().any(|row| strip_ansi(row).contains('界')));
+        assert!(rows.iter().all(|row| strip_ansi(row).width() <= 4));
     }
 }

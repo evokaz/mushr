@@ -475,6 +475,25 @@ fn shortcuts_table_selects_and_edits_individual_cells() {
 }
 
 #[test]
+fn text_origin_form_loads_and_updates_the_selected_pane() {
+    let (mut app, _rx, root) = test_app();
+    app.quick("127.0.0.1:1").unwrap();
+    let panes = &mut app.current().unwrap().panes;
+    panes.command("pane split v Pages").unwrap();
+    panes.command("pane move main").unwrap();
+    app.menu("Panes");
+    open_form(&mut app, "Text origin");
+    assert!(app.frame().0.join("").contains("‹ bottom ›"));
+    for key in ["right", "tab", "right", "tab", "enter"] {
+        app.key(action(key)).unwrap();
+    }
+    let panes = &app.current().unwrap().panes;
+    assert_eq!(panes.text_origin("Pages"), mushr::panes::TextOrigin::Top);
+    assert_eq!(panes.text_origin("main"), mushr::panes::TextOrigin::Bottom);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn trigger_list_shortcuts_follow_the_selected_rule() {
     let (mut app, _rx, root) = test_app();
     app.quick("127.0.0.1:1").unwrap();

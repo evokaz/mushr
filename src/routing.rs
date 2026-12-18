@@ -1,6 +1,6 @@
 //! Trigger-driven output routing for the main pane and named spawn panes.
 
-use crate::automation::{TriggerAction, TriggerMatch, TriggerSet, strip_ansi};
+use crate::automation::{TextAlignment, TriggerAction, TriggerMatch, TriggerSet, strip_ansi};
 use crate::buffer::Scrollback;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -28,6 +28,10 @@ pub struct StyledLine {
     pub plain: String,
     #[serde(default)]
     pub highlights: Vec<HighlightRange>,
+    #[serde(default)]
+    pub alignment: TextAlignment,
+    #[serde(default)]
+    pub border: bool,
 }
 
 impl StyledLine {
@@ -39,6 +43,8 @@ impl StyledLine {
             timestamp: unix_seconds(),
             plain,
             highlights: Vec::new(),
+            alignment: TextAlignment::Left,
+            border: false,
         }
     }
 
@@ -49,6 +55,8 @@ impl StyledLine {
             timestamp: unix_seconds(),
             plain,
             highlights: Vec::new(),
+            alignment: TextAlignment::Left,
+            border: false,
         }
     }
 
@@ -164,9 +172,15 @@ impl OutputRouter {
             ..RouteResult::default()
         };
         let mut destinations = Vec::new();
+        // Matches arrive in priority order. The first explicit alignment wins.
+        let mut alignment = None;
         for matched in &matches {
             for action in &matched.actions {
                 match action {
+                    TriggerAction::Align(value) => {
+                        alignment.get_or_insert(*value);
+                    }
+                    TriggerAction::Border => line.border = true,
                     TriggerAction::Bell => result.bells += 1,
                     TriggerAction::Activity => result.activity = true,
                     TriggerAction::Hide => result.main_visible = false,
@@ -188,6 +202,9 @@ impl OutputRouter {
                     }
                 }
             }
+        }
+        if let Some(value) = alignment {
+            line.alignment = value;
         }
         let weight = line.raw.len()
             + line.plain.len()

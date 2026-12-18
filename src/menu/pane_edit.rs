@@ -39,7 +39,7 @@ pub(crate) fn targets(template: &str, panes: &Panes) -> Vec<String> {
             .map(|t| t.name.clone())
             .collect();
     }
-    if template.starts_with("pane title ") {
+    if template.starts_with("pane title ") || template.starts_with("pane origin ") {
         return panes.layout().pane_ids().map(str::to_owned).collect();
     }
     if template.starts_with("pane dock ") {
@@ -54,6 +54,15 @@ pub(crate) fn targets(template: &str, panes: &Panes) -> Vec<String> {
 }
 
 pub(super) fn value(template: &str, panes: &Panes, target: &str) -> Option<String> {
+    if template.starts_with("pane origin ") {
+        return panes
+            .layout()
+            .contains(target)
+            .then(|| match panes.text_origin(target) {
+                crate::panes::TextOrigin::Top => "top".to_owned(),
+                crate::panes::TextOrigin::Bottom => "bottom".to_owned(),
+            });
+    }
     if template.starts_with("pane title ") {
         return panes
             .layout()

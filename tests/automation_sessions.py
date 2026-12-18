@@ -101,14 +101,33 @@ with tempfile.TemporaryDirectory() as home, socket.socket() as listener:
             open_automation()
             select_action(5)  # Add trigger
             wait_for(b"Add trigger", b"Pattern", b"Actions")
-            key(b"page\t\tpage\tmove:Pages bell\t\r")
+            key(b"page\t\tpage\t\r")
+            wait_for(b"Trigger actions", b"Move to pane", b"Highlight match")
+            key(b"\r")
+            wait_for(b"Pane name")
+            key(b"Pages\r")
+            wait_for(b"Trigger actions")
+            down = b"\x1b[B"
+            key(down * 2 + b"\r")
+            wait_for(b"foreground color")
+            key(down * 2 + b"\r")
+            wait_for(b"background color")
+            key(b"\r")  # Keep the default background.
+            wait_for(b"Trigger actions")
+            key(down * 3 + b"\r")  # Bell
+            key(down * 6 + b"\r")
+            wait_for(b"Text alignment")
+            key(down + b"\r")  # Center
+            wait_for(b"Trigger actions")
+            key(down * 7 + b"\r")  # Border
+            key(down * 8 + b"\r\t\r")  # Done, then confirm
             wait_for(b"trigger page saved")
             key(b"\x1b")
             time.sleep(.25)
             key(b"\x1b")
             time.sleep(.25)
             connection.sendall(b"Someone sent a page\r\n")
-            wait_for(b"Pages", b"Someone sent a page")
+            wait_for(b"Pages", "│ Someone sent a page │".encode(), b"\x07", "┌─".encode(), "└─".encode())
     finally:
         stop(proc)
 
@@ -122,7 +141,7 @@ with tempfile.TemporaryDirectory() as home, socket.socket() as listener:
             key(b"at dragon\r")
             assert receive_command(connection) == b"attack dragon\r\n"
             connection.sendall(b"Another page\r\n")
-            wait_for(b"Pages", b"Another page")
+            wait_for(b"Pages", "│ Another page │".encode(), b"\x07", "┌─".encode(), "└─".encode())
     finally:
         stop(proc)
 
