@@ -29,15 +29,11 @@ pub const MENU: &[(&str, &str)] = &[
         "trigger add <name> literal|regex <pattern> <actions>",
     ),
     ("Preview trigger", "trigger preview <text>"),
-    ("Enable trigger", "trigger enable <name>"),
-    ("Disable trigger", "trigger disable <name>"),
-    ("Trigger priority", "trigger priority <name> <integer>"),
     (
         "Trigger case",
         "trigger case <name> <sensitive|insensitive>",
     ),
     ("Trigger suppression", "trigger suppress <name> <on|off>"),
-    ("Remove trigger", "trigger remove <name>"),
     ("Swap panes", "pane swap <name>"),
     ("Reset layout", "pane reset"),
     ("Timestamps", "timestamps <on|off>"),
@@ -190,6 +186,25 @@ impl Panes {
     pub fn edit_aliases(&self) -> &[AliasRule] {
         self.edit_rules().map_or(&[], |r| r.aliases.as_slice())
     }
+    pub fn effective_triggers(&self) -> Vec<(TriggerRule, &'static str)> {
+        let mut rules = self
+            .registry
+            .effective(self.world.as_deref(), self.character.as_deref())
+            .triggers;
+        rules.sort_by(|a, b| {
+            b.priority
+                .cmp(&a.priority)
+                .then_with(|| a.name.cmp(&b.name))
+        });
+        rules
+            .into_iter()
+            .map(|rule| {
+                let origin = self.rule_origin(&rule.name, true);
+                (rule, origin)
+            })
+            .collect()
+    }
+
     fn rule_origin(&self, name: &str, trigger: bool) -> &'static str {
         let contains = |rules: &crate::automation::AutomationRules| {
             if trigger {
@@ -223,6 +238,60 @@ impl Panes {
     pub fn edit_triggers(&self) -> &[crate::automation::TriggerRule] {
         self.edit_rules().map_or(&[], |r| r.triggers.as_slice())
     }
+
+    pub fn move_trigger_priority(&mut self, name: &str, upward: bool) -> Result<(), String> {
+        let mut rows = self.effective_triggers();
+        let index = rows
+            .iter()
+            .position(|(r, _)| r.name == name)
+            .ok_or("Trigger unavailable")?;
+        let Some(top) = (if upward {
+            index.checked_sub(1)
+        } else {
+            Some(index)
+        }) else {
+            return Ok(());
+        };
+        if top + 1 >= rows.len() {
+            return Ok(());
+        }
+        let mut priorities: Vec<_> = rows.iter().map(|(r, _)| r.priority).collect();
+        rows.swap(top, top + 1);
+        // Keep the existing priority slots. Resolve name-order ties outward
+        // from the moved pair, leaving other priorities intact.
+        let pivot = if upward { top + 1 } else { top };
+        for i in (0..pivot).rev() {
+            let gap = i32::from(rows[i].0.name > rows[i + 1].0.name);
+            let min = priorities[i + 1]
+                .checked_add(gap)
+                .ok_or("Maximum priority reached")?;
+            priorities[i] = priorities[i].max(min);
+        }
+        for i in pivot + 1..rows.len() {
+            let gap = i32::from(rows[i - 1].0.name > rows[i].0.name);
+            let max = priorities[i - 1]
+                .checked_sub(gap)
+                .ok_or("Minimum priority reached")?;
+            priorities[i] = priorities[i].min(max);
+        }
+        let mut changes = BTreeMap::new();
+        for ((rule, origin), priority) in rows.into_iter().zip(priorities) {
+            if priority != rule.priority {
+                if origin != self.edit_scope() {
+                    return Err(format!("Cannot change {} in {origin} scope", rule.name));
+                }
+                changes.insert(rule.name, priority);
+            }
+        }
+        self.modify_scope(|rules| {
+            for rule in &mut rules.triggers {
+                if let Some(priority) = changes.get(&rule.name) {
+                    rule.priority = *priority;
+                }
+            }
+        })
+    }
+
     pub fn title(&self, pane: &str) -> Option<&str> {
         self.titles.get(pane).map(String::as_str)
     }
@@ -894,6 +963,29 @@ mod tests {
     use super::*;
     use crate::config::{ConfigPaths, ConfigStore};
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn moving_a_trigger_breaks_ties_without_renumbering_unrelated_rules() {
+        let (mut p, root) = panes();
+        for (name, priority) in [("first", 90), ("a", 0), ("b", 0), ("c", 0), ("last", -10)] {
+            p.command(&format!(
+                "trigger add {name} literal hello bell priority={priority}"
+            ))
+            .unwrap();
+        }
+        p.move_trigger_priority("c", true).unwrap();
+        p.reload_automation().unwrap();
+        let rows = p.effective_triggers();
+        assert_eq!(
+            rows.iter()
+                .map(|(r, _)| r.name.as_str())
+                .collect::<Vec<_>>(),
+            ["first", "a", "c", "b", "last"]
+        );
+        assert_eq!(rows[0].0.priority, 90);
+        assert_eq!(rows[4].0.priority, -10);
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn edit_values_reflect_current_scope_and_pane_state() {

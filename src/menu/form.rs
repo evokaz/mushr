@@ -28,7 +28,56 @@ pub(super) struct Form {
     loaded_target: Option<String>,
 }
 
+pub(super) fn trigger_actions(rule: &mushr::automation::TriggerRule) -> Vec<String> {
+    use mushr::automation::TriggerAction as A;
+    rule.actions
+        .iter()
+        .map(|action| match action {
+            A::Bell => "bell".into(),
+            A::Hide => "hide".into(),
+            A::Activity => "activity".into(),
+            A::MoveTo(p) => format!("move:{}", quoted(p)),
+            A::CopyTo(p) => format!("copy:{}", quoted(p)),
+            A::Highlight {
+                foreground,
+                background,
+            } => {
+                let fg = foreground.as_deref().unwrap_or("default");
+                match background {
+                    Some(bg) => format!("highlight:{fg},{bg}"),
+                    None => format!("highlight:{fg}"),
+                }
+            }
+        })
+        .collect()
+}
+
 impl Form {
+    pub(super) fn for_trigger(
+        template: &'static str,
+        rule: &mushr::automation::TriggerRule,
+    ) -> Self {
+        use mushr::automation::TriggerPattern as P;
+        let mut form = Self::new(template);
+        let (kind, pattern) = match &rule.pattern {
+            P::Literal(p) => ("literal", p),
+            P::Regex(p) => ("regex", p),
+        };
+        let mut actions = trigger_actions(rule);
+        actions.push(format!("enabled={}", rule.enabled));
+        actions.push(format!("case={}", rule.case_sensitive));
+        actions.push(format!("priority={}", rule.priority));
+        actions.push(format!("suppress={}", rule.suppress));
+        for (field, value) in form.fields.iter_mut().zip([
+            rule.name.as_str(),
+            kind,
+            pattern.as_str(),
+            &actions.join(" "),
+        ]) {
+            field.1.set_text(value);
+        }
+        form
+    }
     pub(super) fn new(template: &'static str) -> Self {
         Self {
             password_view: PasswordView::Hidden,

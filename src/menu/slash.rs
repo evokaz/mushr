@@ -24,6 +24,10 @@ const EXTRA: &[Entry] = &[
     ("Connections", "connections"),
     ("Panes", "panes"),
     ("Automation", "automation"),
+    ("Enable trigger", "trigger enable <name>"),
+    ("Disable trigger", "trigger disable <name>"),
+    ("Trigger priority", "trigger priority <name> <integer>"),
+    ("Remove trigger", "trigger remove <name>"),
     ("Settings", "settings"),
     ("Appearance", "appearance"),
     ("Keyboard shortcuts", "help"),
@@ -478,7 +482,7 @@ impl App {
                 }
             }
             _ => {
-                if panes::MENU.contains(&(label, template)) {
+                if panes::MENU.contains(&(label, template)) || automation_command(template) {
                     self.current()?;
                 }
                 if !template.contains('<') {

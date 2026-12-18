@@ -473,3 +473,54 @@ fn shortcuts_table_selects_and_edits_individual_cells() {
     }
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn trigger_list_shortcuts_follow_the_selected_rule() {
+    let (mut app, _rx, root) = test_app();
+    app.quick("127.0.0.1:1").unwrap();
+    for name in ["alpha", "beta"] {
+        app.current()
+            .unwrap()
+            .panes
+            .command(&format!("trigger add {name} literal hello bell \"copy:Chat Room\" case=insensitive suppress=on"))
+            .unwrap();
+    }
+    app.menu("Automation");
+    open_form(&mut app, "List triggers");
+    let press = |app: &mut App, bytes: &[u8]| {
+        for byte in bytes {
+            let keys = app.controls.feed_raw(&[*byte], false);
+            app.keys(keys);
+        }
+    };
+    let rules = |app: &App| app.sessions[app.active].panes.edit_triggers().to_vec();
+    press(&mut app, b"\x1b[Bd");
+    assert!(
+        !rules(&app)
+            .iter()
+            .find(|r| r.name == "beta")
+            .unwrap()
+            .enabled
+    );
+    press(&mut app, b"e\x1b[1;2A");
+    assert!(rules(&app).iter().all(|r| r.enabled));
+    let first = |app: &App| app.overlay.as_ref().unwrap().items[0].0.clone();
+    assert!(first(&app).contains("beta"));
+    press(&mut app, b"\x1b[1;2B");
+    assert!(first(&app).contains("alpha"));
+    press(&mut app, b"\x1b[3~");
+    assert_eq!(rules(&app).len(), 1);
+    assert_eq!(rules(&app)[0].name, "alpha");
+    press(&mut app, b"\r");
+    assert!(app.overlay.as_ref().unwrap().fields.is_some());
+    let original = rules(&app);
+    press(&mut app, b"\t\t\t\t\r");
+    assert!(
+        app.overlay.as_ref().is_none_or(|o| o.fields.is_none()),
+        "{}",
+        app.notice
+    );
+    app.current().unwrap().panes.reload_automation().unwrap();
+    assert_eq!(rules(&app), original);
+    std::fs::remove_dir_all(root).unwrap();
+}

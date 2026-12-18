@@ -7,6 +7,7 @@ mod shortcuts;
 mod slash;
 #[derive(Clone)]
 enum Choice {
+    Trigger(String),
     Menu(&'static str),
     Action(String),
     Connect(usize),
@@ -89,7 +90,101 @@ impl Overlay {
             .is_some_and(|s| s.to_lowercase().contains("password"))
     }
 }
+fn quoted(value: &str) -> String {
+    format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
 impl App {
+    fn reload_other_automation(&mut self, active: usize) {
+        for (i, session) in self.sessions.iter_mut().enumerate() {
+            if i != active {
+                let _ = session.panes.reload_automation();
+            }
+        }
+    }
+
+    fn show_triggers(&mut self, selected: Option<&str>) -> Result<()> {
+        let panes = &mut self.current()?.panes;
+        panes.reload_automation()?;
+        let rules = panes.effective_triggers();
+        let mut items: Items = rules
+            .iter()
+            .map(|(rule, origin)| {
+                let (kind, pattern) = match &rule.pattern {
+                    mushr::automation::TriggerPattern::Literal(p) => ("literal", p),
+                    mushr::automation::TriggerPattern::Regex(p) => ("regex", p),
+                };
+                (
+                    format!(
+                        "{} [{} · {origin} · priority {}] {kind} {pattern} → {}",
+                        rule.name,
+                        if rule.enabled { "enabled" } else { "disabled" },
+                        rule.priority,
+                        form::trigger_actions(rule).join(" ")
+                    ),
+                    Choice::Trigger(rule.name.clone()),
+                )
+            })
+            .collect();
+        if items.is_empty() {
+            items.push((
+                "No triggers yet. Choose Add trigger to create one.".into(),
+                Choice::Back,
+            ));
+        }
+        let mut previous = 0;
+        if self
+            .overlay
+            .as_ref()
+            .is_some_and(|o| o.title == "Triggers for this connection")
+        {
+            previous = self.overlay.as_ref().unwrap().index;
+            let old = self.overlay.take().unwrap();
+            self.overlay = old.back.map(|p| *p);
+        }
+        self.overlay("Triggers for this connection", items);
+        let page = self.overlay.as_mut().unwrap();
+        page.index = selected
+            .and_then(|name| {
+                page.items
+                    .iter()
+                    .position(|(_, c)| matches!(c, Choice::Trigger(n) if n == name))
+            })
+            .unwrap_or_else(|| previous.min(page.items.len() - 1));
+        Ok(())
+    }
+
+    fn edit_trigger(&mut self, name: &str) -> Result<()> {
+        self.require_trigger_scope(name)?;
+        let rule = self
+            .current()?
+            .panes
+            .edit_triggers()
+            .iter()
+            .find(|r| r.name == name)
+            .cloned()
+            .ok_or("Trigger unavailable")?;
+        let template = "trigger add <name> literal|regex <pattern> <actions>";
+        let fields = form::Form::for_trigger(template, &rule);
+        self.overlay("Edit trigger", vec![]);
+        self.overlay.as_mut().unwrap().fields = Some(fields);
+        Ok(())
+    }
+
+    fn require_trigger_scope(&mut self, name: &str) -> Result<()> {
+        let panes = &self.current()?.panes;
+        if let Some((_, origin)) = panes
+            .effective_triggers()
+            .iter()
+            .find(|(r, _)| r.name == name)
+            && *origin != panes.edit_scope()
+        {
+            return Err(format!(
+                "Switch Rule scope to {origin} to edit this trigger"
+            ));
+        }
+        Ok(())
+    }
     fn overlay(&mut self, title: &str, items: Items) {
         if let Some(form) = self.overlay.as_mut().and_then(|o| o.fields.as_mut()) {
             form.mask_password();
@@ -242,6 +337,7 @@ impl App {
     fn choose(&mut self, c: Choice) -> Result<()> {
         use Choice::*;
         match c {
+            Trigger(name) => self.edit_trigger(&name)?,
             Back => self.overlay = self.overlay.take().and_then(|o| o.back.map(|b| *b)),
             Menu(n) => self.menu(n),
             Quit => self.quit = true,
@@ -423,6 +519,13 @@ impl App {
             }
             SaveCharacter(command) => self.save_character_form(&command)?,
             Run(group, cmd) => {
+                if group == "trigger list" {
+                    return self.show_triggers(None);
+                }
+                let editing_trigger = self
+                    .overlay
+                    .as_ref()
+                    .is_some_and(|o| o.title == "Edit trigger");
                 let msg = if let Some(address) = cmd.strip_prefix("quick ") {
                     self.quick(address.trim())?;
                     String::new()
@@ -437,13 +540,19 @@ impl App {
                 } else {
                     let active = self.active;
                     let msg = self.current()?.panes.command(&cmd)?;
-                    for (i, s) in self.sessions.iter_mut().enumerate() {
-                        if i != active {
-                            let _ = s.panes.reload_automation();
-                        }
-                    }
+                    self.reload_other_automation(active);
                     msg
                 };
+                if editing_trigger {
+                    if let Some(page) = self.overlay.take() {
+                        self.overlay = page.back.map(|p| *p);
+                    }
+                    let selected =
+                        mushr::automation::parse_command(&cmd).map_err(|e| e.to_string())?;
+                    self.show_triggers(selected.get(2).map(String::as_str))?;
+                    self.notice = msg;
+                    return Ok(());
+                }
                 if group == slash::QUICK
                     || cmd.starts_with("scroll ")
                     || cmd.starts_with("pane move ")
@@ -454,7 +563,6 @@ impl App {
                 }
                 let list_title = match group {
                     "alias list" => Some("Aliases for this connection"),
-                    "trigger list" => Some("Triggers for this connection"),
                     _ if group.starts_with("alias preview ") => Some("Alias preview"),
                     _ if group.starts_with("trigger preview ") => Some("Trigger preview"),
                     "world list" => Some("List worlds"),
@@ -482,7 +590,6 @@ impl App {
                     if lines.is_empty() {
                         let empty = match group {
                             "alias list" => "No aliases yet. Choose Add alias to create one.",
-                            "trigger list" => "No triggers yet. Choose Add trigger to create one.",
                             _ => "Empty result",
                         };
                         lines.push((empty.into(), Choice::Back));
@@ -805,6 +912,46 @@ impl App {
         }
         if self.overlay.as_ref().is_some_and(|o| o.fields.is_some()) {
             return self.form_key(key, h);
+        }
+        let trigger = self
+            .overlay
+            .as_ref()
+            .and_then(|o| match o.items.get(o.index) {
+                Some((_, Choice::Trigger(name))) => Some(name.clone()),
+                _ => None,
+            });
+        if let Some(name) = trigger {
+            let command = match &key {
+                Key::Action(a) if a == "delete" => Some("remove"),
+                Key::Text('d') => Some("disable"),
+                Key::Text('e') => Some("enable"),
+                _ => None,
+            };
+            if let Some(command) = command {
+                self.require_trigger_scope(&name)?;
+                let active = self.active;
+                let quoted = quoted(&name);
+                let msg = self
+                    .current()?
+                    .panes
+                    .command(&format!("trigger {command} {quoted}"))?;
+                self.reload_other_automation(active);
+                self.show_triggers(Some(&name))?;
+                self.notice = msg;
+                return Ok(());
+            }
+            if let Key::Action(a) = &key
+                && matches!(a.as_str(), "shift-up" | "shift-down")
+            {
+                self.require_trigger_scope(&name)?;
+                let active = self.active;
+                self.current()?
+                    .panes
+                    .move_trigger_priority(&name, a == "shift-up")?;
+                self.reload_other_automation(active);
+                self.show_triggers(Some(&name))?;
+                return Ok(());
+            }
         }
         if matches!(key, Key::Text('e'))
             && let Some(o) = &self.overlay
@@ -1383,8 +1530,9 @@ impl App {
                     rows[h - 1] = line;
                     cursor = Some((col, h - 1))
                 } else {
-                    let hint = if matches!(o.items.get(o.index), Some((_, Choice::WorldEntry(..))))
-                    {
+                    let hint = if matches!(o.items.get(o.index), Some((_, Choice::Trigger(_)))) {
+                        " Enter Edit · Del Delete · d Disable · e Enable · Shift ↑ ↓ Priority"
+                    } else if matches!(o.items.get(o.index), Some((_, Choice::WorldEntry(..)))) {
                         "  Enter  Connect    e  Edit    Esc  Back    ↑ ↓  Navigate"
                     } else {
                         "  ↑ ↓  Navigate     Enter  Select     Esc  Back"

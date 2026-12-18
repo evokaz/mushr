@@ -456,6 +456,10 @@ impl Controls {
     }
     fn apply(&self, key: DecodedKey, raw: bool) -> Option<Key> {
         match key {
+            // Contextual trigger-list keys also work with existing keybinding files.
+            DecodedKey::Token(token) if matches!(token.as_str(), "shift-up" | "shift-down") => {
+                Some(Key::Action(token))
+            }
             DecodedKey::Token(token) => self.decode_action(&token, raw),
             DecodedKey::Mouse(x, y, button, release) if self.mouse => {
                 Some(Key::Mouse(x, y, button, release))
@@ -518,6 +522,8 @@ fn decode_escape(bytes: &[u8], timeout: bool) -> Decode {
         (b"\x1b[21~", "f10"),
         (b"\x1b[23~", "f11"),
         (b"\x1b[24~", "f12"),
+        (b"\x1b[1;2A", "shift-up"),
+        (b"\x1b[1;2B", "shift-down"),
         (b"\x1b[A", "up"),
         (b"\x1b[B", "down"),
         (b"\x1b[C", "right"),
