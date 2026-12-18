@@ -8,11 +8,21 @@ Install a current stable Rust toolchain. Linux builds also need pkg-config and O
 
 The menu opens with **Worlds** selected. Press Right, then choose **Quick connect** and enter a host and port. Enter `tls` in Security for certificate-verified TLS. Leaving Security blank uses plain TCP and sends traffic and passwords unencrypted. On the command line, use `tls://host:port` or `host:port`.
 
-1. Press **F3** and select **Add world**. Fill in the name (`My World`), host (`example.org`), port (`4201`) and security (`tls`). You can also set the login mode, connection template, and username and password prompts here. Leave them blank to use manual login and the default settings. Use Left and Right to cycle choices, including saved worlds and characters. Use Tab or Up and Down to move between fields, then press Enter on **Confirm** or click it. Replace the example host and port with your server's details.
-2. Open F3 again and choose the saved world. For automatic login, follow the [profile guide](docs/profiles.md). Saved passwords are plaintext in a separate private file. Anyone who can read the file or a backup can read the passwords.
-3. Press **F2** for the menu. Use Up and Down to choose a category, then Right or Tab to browse its actions. Press Enter to select, Left to return to categories, and Escape to go back. Menu fields accept spaces without quotes. A question mark marks optional fields.
-4. To keep pages separate, open **Automation → Add trigger** and enter `pages`, `literal`, `pages you:` and `move:Pages bell` in the four fields. The next matching line opens a pane. Use `/pane dock Pages left` to move it beside the main output, or replace `left` with `right`, `above` or `below`. Use **F6** to focus it, **F5** for live output alongside history and **Ctrl+End** to return to the newest messages.
-5. Press **F4** and type to filter command history. Enter restores a command for editing. With bracketed paste, line breaks become spaces and you can review the result before sending.
+## Save a world
+
+1. Press **F3** and select **Add world**. Give the world a name, then enter your server’s host, port and security mode. For manual login, leave the login options blank.
+2. Use Tab or Up and Down to move between fields. Left and Right cycle through choices. A question mark marks an optional field. Press Enter on **Confirm** or click it.
+3. Open **F3** again and choose the saved world. For automatic login, follow the [profile guide](docs/profiles.md). Saved passwords are plaintext in a separate private file. Anyone who can read the file or a backup can read the passwords.
+
+## While connected
+
+- **F4** searches commands you’ve sent to this world. With enough space, the list opens in the lower half of the main pane so you can still see incoming messages. Type to filter, use Up and Down to select a command, then press Enter to edit it or F4 again to dismiss the list.
+- **F5** splits the focused pane so you can read older output while new messages arrive. Press F5 again to close the split. **Ctrl+End** returns to the newest messages.
+- **F2** opens the menu. Use Up and Down to choose a category, Right or Tab to browse its actions and Enter to select. Left returns to categories and Escape goes back.
+
+To collect pages in a separate pane, open **F2 → Automation → Add trigger**. Enter `pages` for Name, `literal` for Type, `pages you:` for Pattern and `move:Pages bell` for Actions. Menu fields accept spaces without quotes. The next matching line opens the Pages pane. Type `/pane dock Pages left` to move it beside the main output and press **F6** to cycle between panes.
+
+Input and main output each wrap at 80 columns by default when space allows. Set their limits independently with `/input width 100` and `/output width 120`. Single-row input scrolls horizontally. With bracketed paste, line breaks become spaces and you can review the result before sending.
 
 Press **Escape** twice quickly to clear the current input line.
 

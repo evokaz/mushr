@@ -71,13 +71,23 @@ Use `above` in both commands to put the row at the top instead.
 Docking reopens a hidden pane, keeps its messages and saves the
 layout automatically. Use the pane name, even if you changed its title.
 
-Use F2 → Panes to split the focused pane. Enter `v Pages` for side-by-side
-panes or `h Chat` for stacked panes. F6 cycles focus. Drag a divider or enter
-a proportion such as `0.6` in Resize pane. Swap panes exchanges the focused
-pane with a named pane. Hiding keeps the buffer active. Remove references
-from triggers before deleting a spawn.
+Use F2 → Panes → Split pane to split the focused pane. Choose `v` for
+side-by-side panes or `h` for stacked panes, then enter an optional name. F6 cycles focus. Drag a
+divider or enter a proportion such as `0.6` in Resize pane. Swap panes exchanges
+the focused pane with a named pane. Hiding keeps the buffer active. Remove
+references from triggers before deleting a spawn. Pane commands save the layout
+and view settings automatically. Use Save pane settings to save explicitly.
 
-Page Up and Page Down scroll. Ctrl+End returns to live output. F5 adds a live
-view while reading older text. Save pane settings to preserve drag and split
-changes. Timestamps use UTC. Reducing the scrollback limit discards the oldest lines immediately. Automation lives in `automation.json`, with layouts and view settings
-under `layouts/`.
+Page Up and Page Down scroll the focused pane. Use `/scroll live` to return to
+live output. F5 toggles a live view below the focused pane's scrollback.
+F4 opens searchable command history in the lower half of the main pane when
+space permits. Choose a command to recall it into the input. The history view
+uses the output area on short terminals.
+
+Under F2 → Settings → Appearance, set Input width and Output width in columns
+or Input height in rows. The output width limits wrapping in the main pane.
+The input width limits the editor width. Widths range from 2 to 65,535 columns
+and are constrained by available space. Drag the input divider to adjust its
+height. Timestamps use UTC. Reducing the scrollback limit discards the oldest
+lines immediately. Automation lives in `automation.json`, with layouts and
+view settings under `layouts/`.

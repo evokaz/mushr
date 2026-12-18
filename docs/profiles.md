@@ -5,7 +5,7 @@ contain character entries that select a username and optional automatic login
 flow. Passwords are kept in the separate `credentials.json` file and are never
 written into a world profile.
 
-Open **Worlds** (F3) and choose **List worlds** to browse the world and character tree. Press Enter on a world or character to connect. Press `e` to edit the selected entry. Open **Settings** (F2 → Settings) to configure history and connection protocols. Use Tab or the Up and Down keys to move between form fields. Enter names with spaces directly and select **Confirm** to apply. The examples below show command syntax. When typing slash commands, enclose names containing spaces in double quotes.
+Open **Worlds** (F3) and choose **List worlds** to browse the world and character tree. Press Enter on a world or character to connect. Press `e` to edit the selected entry. Open **Settings** (F2 → Settings) for history, connection protocols, and a summary of saved settings. Use Tab or the Up and Down keys to move between form fields. Enter names with spaces directly and select **Confirm** to apply. The examples below show command syntax. When typing slash commands, enclose names containing spaces in double quotes.
 
 In **Add world**, only Name, Host, and Port are required. You can set Login to **template** and enter a connection template, or choose **prompts** and enter the text the server displays for the username and password. Blank fields keep their defaults, including manual login and the prompt strings `name` and `password`.
 
@@ -55,7 +55,7 @@ Plain TCP sends credentials without encryption.
 ### Automatic character login
 
 1. When adding or editing a character, enter a name. Leave **Username** blank to use that name at login, or enter a different server username.
-2. Use Left and Right to choose **Login method**. New characters default to **manual**. **inherit** uses the method shown in parentheses. **manual** sends nothing. Choose **template** for a single login command or **prompts** for separate username and password prompts.
+2. Enable **Auto login** to allow automatic login. Use Left and Right to choose **Login method**. New characters default to manual login. **inherit** uses the world method shown in parentheses. **manual** sends nothing. Choose **template** for a single login command or **prompts** for separate username and password prompts.
 3. Leave the template and prompt fields blank to use the world's values. The default template is `connect {name} {password}`. Use placeholders here and keep the password out of the template.
 4. Enter the password in the masked **Password** field and confirm plaintext storage when you save. Leave it blank to keep an existing password. Saving the password generates a credential key if needed. Custom keys remain available through `credential=` in slash commands. Open the saved character entry to log in.
 
@@ -83,12 +83,23 @@ directory the client uses its own logs folder. Plain transcripts use `.log`.
 Turn on **Color** to write an `.html` transcript. Open it in a browser to see the
 colors and toggle the visibility of colors and recorded timestamps independently.
 
+## Connection protocols
+
+Open **Settings → Connection protocols** to configure GMCP and MCCP2 negotiation.
+Select a saved world, or `*` for the default. Both are enabled by default.
+World-specific settings take precedence. Changes apply to new connections.
+
+```text
+protocols * on on
+protocols ares on off
+```
+
 ## History settings
 
 ```text
 settings history limit=500 persist=on
 ```
 
-History settings apply globally. Each connection keeps its own history of up to
+Open **Settings → History settings** to edit these values. History settings apply globally. Each connection keeps its own history of up to
 10,000 commands by default. You can change the limit to any positive integer.
 Persistence is off by default. Persistent history saves on session close.

@@ -5,7 +5,7 @@ Press F1 or open F2 → Settings → Keyboard shortcuts to view and edit shortcu
 | Default | Action |
 |---|---|
 | F1, F2, F3 | Keyboard shortcuts, menu, worlds |
-| F4, F5, F6 | Input history, live/history split, next pane |
+| F4, F5, F6 | Search command history, toggle live/history output split, next pane |
 | F7, F8, F9 | Previous connection, next connection, quick connect |
 | F10, F11 | Quit with confirmation, hide the next command or toggle visibility in a password field |
 | Alt+1 through Alt+9 | Switch connections |
@@ -46,7 +46,11 @@ Command names ignore case. Arguments retain their case and need quotes around va
 
 In normal input, only a slash in the first position starts a local command. Unknown commands stay in the editor for correction. Use `//who` to send literal `/who` without alias expansion. Hidden input (F11, `/hide`, or a password prompt) sends the entire line unchanged, including any leading slashes.
 
-Use `/recent` to search up to 100 local commands shared across tabs until you quit. Local commands stay out of world history and outgoing transcripts. Use `/history` or F4 for the active world's input history.
+Use `/recent` to search up to 100 local commands shared across tabs until you quit. Local commands stay out of world history and outgoing transcripts. Use `/history` or F4 to search the active connection's input history. Type to filter, use Up and Down to select, and press Enter to recall a command for editing. The search appears in the lower half of the main pane when space permits. On short terminals it uses the output area. Press F4 again to dismiss the search.
+
+F5 or `/pane history` splits the focused pane into scrollback and live output. Use `/scroll live` to return to the newest output.
+
+Input history defaults to 10,000 entries per connection and is kept in memory. Open **F2 → Settings → History settings** to change these defaults. For example, `/settings history limit=1000 persist=on` saves up to 1,000 commands between sessions.
 
 Main output wraps at word boundaries at 80 columns by default, or sooner in narrower panes. Use `/output width 100` or F2 → Settings → Appearance → Output width to change the maximum across connections. Long words split as needed. This only changes how text is displayed.
 
