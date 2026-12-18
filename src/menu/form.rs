@@ -610,8 +610,15 @@ impl Form {
                 break;
             }
         }
+        let filename_focused = visible
+            .get(self.focus)
+            .is_some_and(|&index| self.fields[index].0 == "Filename?");
         rows[height - 1] = clip(
-            " Tab / ↑ ↓  Move    Enter  Next or confirm    Esc  Back",
+            if filename_focused {
+                " Filename variables  {world}  {char}  {date}"
+            } else {
+                " Tab / ↑ ↓  Move    Enter  Next or confirm    Esc  Back"
+            },
             width,
         );
         cursor

@@ -4,6 +4,9 @@
 //! thread handles disk I/O. The queue is bounded so callers can observe
 //! backpressure and keep the application responsive.
 
+mod directory;
+mod local_time;
+
 use crate::config::{LogRotation, LoggingConfig};
 use std::{
     fs::{self, File, OpenOptions},
@@ -42,7 +45,7 @@ impl LogOptions {
     /// Build a stable filename for one world/character connection.
     pub fn for_connection(
         directory: &Path,
-        world_id: &str,
+        world_name: &str,
         character_id: Option<&str>,
         config: &LoggingConfig,
     ) -> Self {
@@ -51,23 +54,33 @@ impl LogOptions {
             .as_deref()
             .map(Path::new)
             .unwrap_or(directory);
-        let world = sanitize_component(world_id, "world");
+        let world = sanitize_component(world_name, "world");
         let character = character_id
             .map(|value| sanitize_component(value, "character"))
             .unwrap_or_else(|| "manual".into());
         let template = config.filename.as_deref().unwrap_or("{world}-{character}");
-        let filename = template
+        let template = template
             .replace("{world}", &world)
+            .replace("{char}", &character)
             .replace("{character}", &character);
-        let filename = sanitize_filename(&filename);
         let extension = if config.preserve_ansi { "html" } else { "log" };
+        // Keep the date marker until the writer opens each daily file.
+        let filename = template
+            .split("{date}")
+            .map(sanitize_literal)
+            .collect::<Vec<_>>()
+            .join("{date}");
+        let filename = match filename.as_str() {
+            "" | "." | ".." => "connection.log",
+            name => name,
+        };
         let stem = filename
             .strip_suffix(".log")
             .or_else(|| filename.strip_suffix(".html"))
-            .unwrap_or(&filename);
-        let filename = format!("{stem}.{extension}");
+            .unwrap_or(filename);
         let filename = match config.rotation {
             LogRotation::PerConnection => {
+                let stem = stem.replace("{date}", &utc_date_stamp());
                 static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
                 let seq = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 format!(
@@ -80,7 +93,7 @@ impl LogOptions {
                     std::process::id()
                 )
             }
-            LogRotation::Daily => filename,
+            LogRotation::Daily => format!("{stem}.{extension}"),
         };
         Self {
             path: base.join(filename),
@@ -109,7 +122,8 @@ pub struct TranscriptLogger {
 }
 
 impl TranscriptLogger {
-    pub fn start(options: LogOptions) -> io::Result<Self> {
+    pub fn start(mut options: LogOptions) -> io::Result<Self> {
+        options.path = directory::expand_home(&options.path)?;
         if let Some(parent) = options.path.parent() {
             fs::create_dir_all(parent)?;
         }
@@ -312,24 +326,20 @@ fn write_entry(
     Ok(())
 }
 
-fn timestamp() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
+fn timestamp() -> String {
+    local_time::format_timestamp(SystemTime::now())
+}
+
+fn append_html_timestamp(rendered: &mut String) {
+    rendered.push_str("<span class=\"timestamp\">[");
+    for ch in timestamp().chars() {
+        push_html_char(rendered, ch);
+    }
+    rendered.push_str("] </span>");
 }
 
 fn sanitize_component(value: &str, fallback: &str) -> String {
-    let sanitized: String = value
-        .chars()
-        .map(|character| {
-            if character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | '.') {
-                character
-            } else {
-                '_'
-            }
-        })
-        .collect();
+    let sanitized = sanitize_literal(value);
     if sanitized.is_empty() || sanitized == "." || sanitized == ".." {
         fallback.to_owned()
     } else {
@@ -337,22 +347,22 @@ fn sanitize_component(value: &str, fallback: &str) -> String {
     }
 }
 
-fn sanitize_filename(value: &str) -> String {
-    let sanitized = value
+fn sanitize_literal(value: &str) -> String {
+    value
         .chars()
         .map(|character| {
-            if character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | '.') {
-                character
-            } else {
+            if character.is_control()
+                || matches!(
+                    character,
+                    '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | '{' | '}'
+                )
+            {
                 '_'
+            } else {
+                character
             }
         })
-        .collect::<String>();
-    if sanitized.is_empty() || sanitized == "." || sanitized == ".." {
-        "connection.log".into()
-    } else {
-        sanitized
-    }
+        .collect()
 }
 
 fn log_path(options: &LogOptions, day: &str) -> PathBuf {
@@ -365,13 +375,20 @@ fn log_path(options: &LogOptions, day: &str) -> PathBuf {
         .unwrap_or_default()
         .to_string_lossy();
     let extension = if options.preserve_ansi { "html" } else { "log" };
-    options
-        .path
-        .with_file_name(format!("{stem}-{day}.{extension}"))
+    let dated = if stem.contains("{date}") {
+        stem.replace("{date}", day)
+    } else {
+        format!("{stem}-{day}")
+    };
+    options.path.with_file_name(format!("{dated}.{extension}"))
 }
 
 fn utc_date_stamp() -> String {
-    let days = SystemTime::now()
+    utc_date_stamp_at(SystemTime::now())
+}
+
+fn utc_date_stamp_at(time: SystemTime) -> String {
+    let days = time
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs()
@@ -493,6 +510,40 @@ mod tests {
             directory.join("test-2026-12-17.log")
         );
         assert_eq!(strip_ansi("a\x1b[31mb\x1b[0mc"), "abc");
+    }
+
+    #[test]
+    fn daily_template_refreshes_only_filename_dates() {
+        let directory = Path::new("logs/{date}");
+        let config = LoggingConfig {
+            filename: Some("{date}-{world}/{char}-{character}-{date}.log".into()),
+            rotation: LogRotation::Daily,
+            ..LoggingConfig::default()
+        };
+        let options = LogOptions::for_connection(directory, "Home", None, &config);
+        for day in ["2026-12-31", "2027-01-01"] {
+            assert_eq!(
+                log_path(&options, day),
+                directory.join(format!("{day}-Home_manual-manual-{day}.log"))
+            );
+        }
+    }
+
+    #[test]
+    fn connection_template_expands_date_before_unique_suffix() {
+        let config = LoggingConfig {
+            filename: Some("{char}-{date}.log".into()),
+            ..LoggingConfig::default()
+        };
+        let before = utc_date_stamp();
+        let options = LogOptions::for_connection(Path::new("logs"), "Home", Some("Hero"), &config);
+        let name = options.path.file_name().unwrap().to_str().unwrap();
+        assert!(
+            [before, utc_date_stamp()]
+                .iter()
+                .any(|day| name.starts_with(&format!("Hero-{day}-")))
+        );
+        assert!(name.ends_with(".log"));
     }
 
     #[test]
@@ -747,6 +798,17 @@ fn indexed_color(index: u8) -> String {
     }
 }
 
+fn push_html_char(rendered: &mut String, c: char) {
+    match c {
+        '&' => rendered.push_str("&amp;"),
+        '<' => rendered.push_str("&lt;"),
+        '>' => rendered.push_str("&gt;"),
+        '"' => rendered.push_str("&quot;"),
+        '\'' => rendered.push_str("&#39;"),
+        _ => rendered.push(c),
+    }
+}
+
 impl HtmlTranscript {
     fn write(
         &mut self,
@@ -766,10 +828,7 @@ impl HtmlTranscript {
                     '\r' => {}
                     '\n' => {
                         if line_start && timestamps {
-                            rendered.push_str(&format!(
-                                "<span class=\"timestamp\">[{}] </span>",
-                                timestamp()
-                            ));
+                            append_html_timestamp(&mut rendered);
                         }
                         if span_open {
                             rendered.push_str("</span>");
@@ -781,10 +840,7 @@ impl HtmlTranscript {
                     c if c == '\t' || !c.is_control() => {
                         if line_start {
                             if timestamps {
-                                rendered.push_str(&format!(
-                                    "<span class=\"timestamp\">[{}] </span>",
-                                    timestamp()
-                                ));
+                                append_html_timestamp(&mut rendered);
                             }
                             if command {
                                 rendered.push_str("&gt; ");
@@ -795,14 +851,7 @@ impl HtmlTranscript {
                             rendered.push_str(&format!("<span class=\"ansi\" style=\"{css}\">"));
                             span_open = true;
                         }
-                        match c {
-                            '&' => rendered.push_str("&amp;"),
-                            '<' => rendered.push_str("&lt;"),
-                            '>' => rendered.push_str("&gt;"),
-                            '"' => rendered.push_str("&quot;"),
-                            '\'' => rendered.push_str("&#39;"),
-                            _ => rendered.push(c),
-                        }
+                        push_html_char(&mut rendered, c);
                     }
                     _ => {}
                 },

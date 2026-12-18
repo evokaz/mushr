@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 import pty
+import re
 import select
 import socket
 import struct
@@ -22,7 +23,7 @@ def wait_for(text):
 def key(data):
     os.write(master, data)
 
-def check_argument_completion(listener, active, logs):
+def check_argument_completion(listener, active):
     key(b'/pane split v "Page Inbox"\r/pane hide Pag\t')
     wait_for(b'/pane hide "Page Inbox"')
     key(b"\r")
@@ -39,7 +40,8 @@ def check_argument_completion(listener, active, logs):
     wait_for(b"world added: home")
     key(b"/character add Home Hero Alice\r")
     wait_for(b"character added: home/hero")
-    key(f'/character edit Home Hero logging=on ansi=on "directory={logs}"\r'.encode())
+    key(b"/character edit Home Hero logging=on ansi=on directory=~/transcripts "
+        b"rotation=daily filename={world}-{char}-{date}.html\r")
     wait_for(b"character updated: home/hero")
     # A similarly named character on another world must not cause ambiguity.
     key(f"/world add Away 127.0.0.1 {port} plain\r".encode())
@@ -53,7 +55,9 @@ def check_argument_completion(listener, active, logs):
     assert not select.select([listener, active], [], [], .1)[0]
     key(b"\r")
     with listener.accept()[0] as saved:
-        saved.sendall(b"Saved character connected\r\n\x1b[31m<red & bright>\x1b[0m\r\n")
+        key(b"/trigger add paint literal notice highlight:yellow,blue\r")
+        wait_for(b"trigger paint saved")
+        saved.sendall(b"\x1b[31mnotice\x1b[0m\r\nSaved character connected\r\n\x1b[31m<red & bright>\x1b[0m\r\n")
         wait_for(b"<red & bright>")
 
 with tempfile.TemporaryDirectory() as home, socket.socket() as listener:
@@ -105,14 +109,17 @@ with tempfile.TemporaryDirectory() as home, socket.socket() as listener:
                 assert not select.select([second], [], [], .1)[0]
                 key(b"\r")
                 assert second.recv(256) == b"north south\r\n"
-                check_argument_completion(listener, second, logs)
+                check_argument_completion(listener, second)
                 key(b"\x1b[21~")
                 wait_for(b"Confirm")
                 key(b"\x1b[B\r")
                 assert proc.wait(timeout=4) == 0
                 assert termios.tcgetattr(slave) == attrs
                 transcript, = logs.glob("*.html")
+                assert re.fullmatch(r"Home-hero-\d{4}-\d{2}-\d{2}\.html", transcript.name)
                 html = transcript.read_text(encoding="utf-8")
+                assert 'color:#aa5500;background-color:#0000aa;">notice</span>' in html
+                assert re.search(r'class="timestamp">\[[^\]]+ [^\]]+\]', html)
                 assert "&lt;red &amp; bright&gt;" in html
                 assert "\x1b" not in html
     finally:

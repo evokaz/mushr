@@ -894,7 +894,7 @@ impl Player {
         let logger = if connecting && effective_profile.world.logging.enabled {
             let options = LogOptions::for_connection(
                 &store.paths.logs_directory(),
-                &effective_profile.world.id,
+                &effective_profile.world.name,
                 character.map(|character| character.id.as_str()),
                 &effective_profile.world.logging,
             );

@@ -338,6 +338,11 @@ impl Panes {
         self.scrollback_limit
     }
     pub fn line(&mut self, cells: Vec<Cell>) -> (bool, bool) {
+        self.line_with_log(cells).0
+    }
+
+    /// Route once and render the same highlight ranges for the transcript.
+    pub fn line_with_log(&mut self, cells: Vec<Cell>) -> ((bool, bool), String) {
         let raw = cells_to_raw(&cells);
         let result = self.router.route_ansi(&raw);
         for spawn in &result.spawns {
@@ -353,7 +358,16 @@ impl Panes {
                 *self.unread.entry(pane.into()).or_default() += 1;
             }
         }
-        (result.bells > 0, result.activity)
+        let logged = if result.highlights.is_empty() {
+            let mut raw = raw;
+            if cells.last().is_some_and(|cell| !cell.style.is_empty()) {
+                raw.push_str("\x1b[0m");
+            }
+            raw
+        } else {
+            highlighted_cells_to_raw(&cells, &result.highlights)
+        };
+        ((result.bells > 0, result.activity), logged)
     }
     pub fn gmcp(&mut self, package: &str, payload: &str) -> (bool, bool) {
         let text = format!("{package} {payload}");
@@ -895,6 +909,30 @@ fn cells_to_raw(cells: &[Cell]) -> String {
     }
     raw
 }
+
+fn highlighted_cells_to_raw(cells: &[Cell], ranges: &[crate::routing::HighlightRange]) -> String {
+    let mut raw = String::new();
+    let mut style = String::new();
+    let mut byte = 0;
+    for cell in cells {
+        let next = ranges
+            .iter()
+            .find(|range| range.start <= byte && byte < range.end)
+            .map(highlight_style)
+            .unwrap_or_else(|| cell.style.to_string());
+        if next != style {
+            raw.push_str("\x1b[0m");
+            raw.push_str(&next);
+            style = next;
+        }
+        raw.push(cell.ch);
+        byte += cell.ch.len_utf8();
+    }
+    if !style.is_empty() {
+        raw.push_str("\x1b[0m");
+    }
+    raw
+}
 fn swap(node: &mut LayoutNode, a: &str, b: &str) {
     match node {
         LayoutNode::Pane(id) => {
@@ -1087,6 +1125,28 @@ mod tests {
     use super::*;
     use crate::config::{ConfigPaths, ConfigStore};
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn transcript_uses_trigger_colors_and_restores_server_style() {
+        let (mut panes, root) = panes();
+        panes
+            .command("trigger add notice literal alert highlight:yellow,blue")
+            .unwrap();
+        let mut line = cells("é alert end");
+        for cell in &mut line {
+            cell.style = "\x1b[31m".into();
+        }
+        let (_, logged) = panes.line_with_log(line);
+        assert!(logged.contains("\x1b[33m\x1b[44malert"));
+        assert!(logged.contains("\x1b[0m\x1b[31m end"));
+        assert_eq!(crate::automation::strip_ansi(&logged), "é alert end");
+        let (_, plain) = panes.line_with_log(vec![Cell {
+            ch: 'x',
+            style: "\x1b[31m".into(),
+        }]);
+        assert!(plain.ends_with("\x1b[0m"));
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn formatted_trigger_survives_reload_and_preserves_copied_text() {

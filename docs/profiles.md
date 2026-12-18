@@ -83,16 +83,35 @@ those settings when they move to per-world logging.
 
 ```text
 world edit ares logging=on timestamps=on commands=off ansi=off
-character edit ares hero logging=on ansi=on "directory=My logs" filename="{world}-{character}" rotation=daily
-character edit ares hero logging=inherit
+character edit ares hero logging=on ansi=on directory=~/mushr-logs filename="{world}-{char}-{date}.html" rotation=daily
 settings show ares/hero
 ```
 
-The `connection` rotation creates a fresh log on each connection. The `daily`
-rotation appends to a dated file and rolls over at midnight UTC. Without a custom
-directory the client uses its own logs folder. Plain transcripts use `.log`.
-Turn on **Color** to write an `.html` transcript. Open it in a browser to see the
-colors and toggle the visibility of colors and recorded timestamps independently.
+For one HTML file per day, set **Filename** to `{world}-{char}-{date}.html`,
+**Rotation** to **daily** and **Color** to **on**. The second command above
+writes a file such as `~/mushr-logs/Ares-hero-2026-12-18.html`. To restore the
+world's settings later, use `/character edit ares hero logging=inherit`.
+
+- `{world}` uses the current world name, including spaces and capitalization.
+  Characters that could create a path or are invalid in filenames become underscores.
+- `{char}` or `{character}` uses the saved character ID, or `manual` when
+  connecting without a character.
+- `{date}` uses the UTC date in `YYYY-MM-DD` format.
+
+Daily rotation appends to the same file until midnight UTC. If you omit
+`{date}`, mushr adds the date before the extension. With **connection**
+rotation, `{date}` uses the connection start date and mushr adds a unique
+suffix for each connection.
+
+Leave **Directory** blank to use the client's logs folder, or enter
+`~/mushr-logs` to store transcripts under your home directory.
+**Timestamps** adds the local date and time to each line using the system
+locale when available. HTML transcripts include trigger highlights.
+
+**Color** determines
+the file format and extension even if you enter an extension in **Filename**.
+Plain transcripts use `.log`. Open a color transcript (`.html`) in a browser
+to toggle colors and recorded timestamps independently.
 
 ## Connection protocols
 

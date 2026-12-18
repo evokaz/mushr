@@ -65,22 +65,6 @@ fn clean(s: &str) -> String {
 fn plain(line: &[Cell]) -> String {
     line.iter().map(|c| c.ch).collect()
 }
-fn styled(line: &[Cell]) -> String {
-    let mut result = String::new();
-    let mut style = "";
-    for cell in line {
-        if style != cell.style.as_ref() {
-            style = &cell.style;
-            result.push_str("\x1b[0m");
-            result.push_str(style)
-        }
-        result.push(cell.ch)
-    }
-    if !style.is_empty() {
-        result.push_str("\x1b[0m")
-    }
-    result
-}
 impl Session {
     fn send(&self, text: &str) -> Result<()> {
         if !self.connected {
@@ -160,8 +144,8 @@ impl Session {
                     })
                     .collect()
             }
-            self.player.output_line(&styled(&line));
-            let flags = self.panes.line(line);
+            let (flags, logged) = self.panes.line_with_log(line);
+            self.player.output_line(&logged);
             self.notify(flags);
         }
         let partial = plain(self.parser.partial());

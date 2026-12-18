@@ -181,6 +181,62 @@ mod tests {
     }
 
     #[test]
+    fn filename_variables_are_shown_and_saved_in_profile_editors() {
+        let world = WorldProfile::new("world", "World", "example.org", 4201);
+        let character = CharacterProfile {
+            id: "hero".into(),
+            name: "Hero".into(),
+            username: "Hero".into(),
+            auto_login: false,
+            login: Default::default(),
+            credential_key: None,
+            logging: None,
+        };
+        for (template, character) in [
+            ("world edit <world> <field=value> ...", None),
+            (
+                "character edit <world> <character> <field=value> ...",
+                Some(&character),
+            ),
+        ] {
+            let mut form = Form::for_profile(template, &world, character, (true, true));
+            let profile = form.profile.as_ref().unwrap();
+            let mut values = profile
+                .original
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>();
+            let logging = profile
+                .keys
+                .iter()
+                .position(|key| *key == "logging")
+                .unwrap();
+            let filename = profile
+                .keys
+                .iter()
+                .position(|key| *key == "filename")
+                .unwrap();
+            values[logging] = "on";
+            values[filename] = "{world}-{char}-{date}.html";
+            let command = parse_command(&profile.command(&values).unwrap()).unwrap();
+            assert!(
+                command
+                    .iter()
+                    .any(|arg| arg == "filename={world}-{char}-{date}.html")
+            );
+            form.fields[logging].1.set_text("on");
+            form.focus = form
+                .visible_fields()
+                .iter()
+                .position(|&i| i == filename)
+                .unwrap();
+            let mut frame = vec![String::new(); 30];
+            form.draw(&mut frame, 80, "");
+            assert!(frame.last().unwrap().contains("{world}  {char}  {date}"));
+        }
+    }
+
+    #[test]
     fn character_logging_override_and_inheritance() {
         let world = WorldProfile::new("world", "World", "example.org", 4201);
         let character = CharacterProfile {

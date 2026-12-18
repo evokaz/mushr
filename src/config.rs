@@ -72,8 +72,8 @@ pub struct LoggingConfig {
     pub preserve_ansi: bool,
     #[serde(default)]
     pub directory: Option<String>,
-    /// Optional filename template. `{world}` and `{character}` are replaced
-    /// before the path is sanitized.
+    /// Filename template with `{world}`, `{char}` (or `{character}`) and
+    /// `{date}` (UTC, YYYY-MM-DD). The directory is configured separately.
     #[serde(default)]
     pub filename: Option<String>,
     #[serde(default)]

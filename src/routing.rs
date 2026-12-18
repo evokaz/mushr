@@ -93,6 +93,7 @@ pub struct RouteResult {
     pub bells: usize,
     pub activity: bool,
     pub matches: Vec<TriggerMatch>,
+    pub highlights: Vec<HighlightRange>,
 }
 
 /// Maintains independent bounded scrollbacks for the main output and each
@@ -206,6 +207,7 @@ impl OutputRouter {
         if let Some(value) = alignment {
             line.alignment = value;
         }
+        result.highlights = line.highlights.clone();
         let weight = line.raw.len()
             + line.plain.len()
             + std::mem::size_of::<StyledLine>()
