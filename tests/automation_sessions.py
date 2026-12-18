@@ -1,0 +1,129 @@
+"""PTY and socket regression for automation dashboard rules. Run after cargo build."""
+import fcntl
+import os
+import pty
+import re
+import select
+import socket
+import struct
+import subprocess
+import tempfile
+import termios
+import time
+
+
+def wait_for(*labels):
+    output = bytearray()
+    deadline = time.monotonic() + 6
+    while time.monotonic() < deadline:
+        if select.select([master], [], [], .1)[0]:
+            output.extend(os.read(master, 65536))
+        plain = re.sub(rb"\x1b\[[0-?]*[ -/]*[@-~]", b"", output)
+        if all(label in plain for label in labels):
+            return
+    raise AssertionError((labels, plain[-1500:]))
+
+
+def receive_command(connection):
+    # Rendering can fill the PTY buffer while the test waits on the socket.
+    deadline = time.monotonic() + 6
+    while time.monotonic() < deadline:
+        ready, _, _ = select.select([master, connection], [], [], .1)
+        if master in ready:
+            os.read(master, 65536)
+        if connection in ready:
+            return connection.recv(256)
+    raise AssertionError("Timed out waiting for command")
+
+def key(data):
+    os.write(master, data)
+
+
+def open_automation():
+    key(b"\x1bOQ")
+    wait_for(b"Automation")
+    key(b"\x1b[B\x1b[B\x1b[B")
+    wait_for(b"List aliases")
+    key(b"\x1b[C")
+
+
+def select_action(down_count):
+    time.sleep(.15)
+    key(b"\x1b[B" * down_count + b"\r")
+
+
+def start(home, address):
+    global master, slave
+    master, slave = pty.openpty()
+    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 32, 110, 0, 0))
+    return subprocess.Popen(
+        ["target/debug/mushr", address], stdin=slave, stdout=slave, stderr=slave,
+        env=dict(os.environ, HOME=home, XDG_CONFIG_HOME=home, TERM="xterm-256color"),
+    )
+
+
+def stop(proc):
+    if proc.poll() is None:
+        proc.kill()
+        proc.wait()
+    os.close(master)
+    os.close(slave)
+
+
+with tempfile.TemporaryDirectory() as home, socket.socket() as listener:
+    listener.bind(("127.0.0.1", 0))
+    listener.listen()
+    listener.settimeout(6)
+    address = f"127.0.0.1:{listener.getsockname()[1]}"
+    proc = start(home, address)
+    try:
+        with listener.accept()[0] as connection:
+            connection.settimeout(6)
+            connection.sendall(b"Connected for automation\r\n")
+            wait_for(b"Connected for automation")
+            open_automation()
+            select_action(2)  # Add alias, following Rule scope and List aliases
+            wait_for(b"Add alias", b"Name", b"Template")
+            key(b"at\tattack $*\t\r")
+            wait_for(b"alias at saved")
+            select_action(1)  # Preview alias from the saved action list
+            wait_for(b"Preview alias", b"Command")
+            key(b"at goblin\t\r")
+            wait_for(b"attack goblin")
+            key(b"\x1b")
+            wait_for(b"List aliases")
+            key(b"\x1b")
+            wait_for(b"Connected for automation")
+            time.sleep(.15)
+            key(b"at goblin\r")
+            actual = receive_command(connection)
+            assert actual == b"attack goblin\r\n", actual
+            open_automation()
+            select_action(6)  # Add trigger
+            wait_for(b"Add trigger", b"Pattern", b"Actions")
+            key(b"page\t\tpage\tmove:Pages bell\t\r")
+            wait_for(b"trigger page saved")
+            key(b"\x1b")
+            time.sleep(.25)
+            key(b"\x1b")
+            time.sleep(.25)
+            connection.sendall(b"Someone sent a page\r\n")
+            wait_for(b"Pages", b"Someone sent a page")
+    finally:
+        stop(proc)
+
+    # Reconnect with the same configuration to exercise disk persistence.
+    proc = start(home, address)
+    try:
+        with listener.accept()[0] as connection:
+            connection.settimeout(6)
+            connection.sendall(b"Reconnected for automation\r\n")
+            wait_for(b"Reconnected for automation")
+            key(b"at dragon\r")
+            assert receive_command(connection) == b"attack dragon\r\n"
+            connection.sendall(b"Another page\r\n")
+            wait_for(b"Pages", b"Another page")
+    finally:
+        stop(proc)
+
+print("automation sessions passed")

@@ -5,24 +5,34 @@ Connect to a world, then use F2 → Automation. Choose **Rule scope** to edit
 one available. A character rule overrides a same-name world rule, which
 overrides a global rule. Adding a rule again replaces it.
 
-In **Add alias**, enter `at attack $*` to send `attack goblin` when you type
-`at goblin`. Use `$1` through `$9` for quoted or single-word arguments and
-`$rest` for all arguments after the first. Expansion runs once. Preview an
-alias by entering the command as you would type it in the game.
+Lists and previews use the rules in effect for the connection. To change
+or remove an inherited rule, choose its original scope first. Use Left and
+Right in the Name field to select a saved rule. Move to **Confirm** with
+Tab or Enter and press Enter to apply the change.
 
-In **Add trigger**, enter a name, `literal` or `regex`, a quoted pattern and
-actions. For example, enter the following to direct private pages to a
-separate pane and ring the terminal bell.
+In **Add alias**, enter `at` for Name and `attack $*` for Template.
+**Preview alias** with `at goblin` shows `attack goblin` without sending it.
+Use `$1` through `$9` for quoted or single-word arguments and `$rest` for all
+arguments after the first. Expansion runs once.
 
-```text
-pages regex "^(.+?) pages you: (.*)$" move:Pages highlight:brightmagenta+bold bell
-```
+In **Add trigger**, the default type is literal. Use Left or Right to select
+regex for a regular expression. Enter patterns directly, without surrounding
+quotes. For example, these fields route pages to a separate pane and ring
+the terminal bell.
 
+| Field | Value |
+| --- | --- |
+| Name | `pages` |
+| Type | `regex` |
+| Pattern | `^(.+?) pages you: (.*)$` |
+| Actions | `move:Pages highlight:brightmagenta+bold bell` |
+
+Enter at least one action. Separate multiple actions with spaces.
 Other actions include `copy:Chat`, `highlight:yellow,blue`, `hide` and
 `activity`. Optional settings include `priority=10`, `case=insensitive`,
 `enabled=off` and `suppress=on`. Suppression stops further rule matching.
 Preview trigger shows matching actions for sample text. GMCP messages match
-as a package name followed by a space and the payload. Double backslashes
+as a package name followed by a space and the payload. When using slash commands, double backslashes
 in quoted patterns to preserve a literal backslash through command parsing.
 
 Use F2 → Panes to split the focused pane. Enter `v Pages` for side-by-side

@@ -169,12 +169,7 @@ impl App {
                     ]);
                 }
                 for &(l, c) in panes::MENU {
-                    let rule = format!("{l} {c}").to_lowercase();
-                    if ["alias", "trigger", "rule", "preview", "scope"]
-                        .iter()
-                        .any(|k| rule.contains(k))
-                        == (name == "Automation")
-                    {
+                    if automation_command(c) == (name == "Automation") {
                         items.push((l.into(), Form(l, c)))
                     }
                 }
@@ -328,6 +323,27 @@ impl App {
                 self.profile_form(label, cmd, world, Some(character))?;
             }
             Form(label, cmd) => {
+                if automation_command(cmd) {
+                    let panes = &mut self
+                        .sessions
+                        .get_mut(self.active)
+                        .ok_or("Connect to a world to manage automation")?
+                        .panes;
+                    if form::requires_rule(cmd) {
+                        panes.reload_automation()?;
+                    }
+                    if form::requires_rule(cmd) && form::rule_targets(cmd, panes).is_empty() {
+                        let kind = if cmd.starts_with("alias ") {
+                            "aliases"
+                        } else {
+                            "triggers"
+                        };
+                        return Err(format!(
+                            "No {kind} at {} scope. Change Rule scope or add a rule.",
+                            panes.edit_scope()
+                        ));
+                    }
+                }
                 if matches!(
                     label,
                     "Edit world"
@@ -423,7 +439,7 @@ impl App {
                     let msg = self.current()?.panes.command(&cmd)?;
                     for (i, s) in self.sessions.iter_mut().enumerate() {
                         if i != active {
-                            let _ = s.panes.command("reload");
+                            let _ = s.panes.reload_automation();
                         }
                     }
                     msg
@@ -437,13 +453,15 @@ impl App {
                     self.finish_form();
                 }
                 let list_title = match group {
+                    "alias list" => Some("Aliases for this connection"),
+                    "trigger list" => Some("Triggers for this connection"),
+                    _ if group.starts_with("alias preview ") => Some("Alias preview"),
+                    _ if group.starts_with("trigger preview ") => Some("Trigger preview"),
                     "world list" => Some("List worlds"),
                     "character list [world]" => Some("List characters"),
                     _ => None,
                 };
-                let report = matches!(group, "alias list" | "trigger list")
-                    || group.starts_with("settings show ")
-                    || group.contains(" preview ");
+                let report = group.starts_with("settings show ");
                 if list_title.is_some()
                     || msg.contains('\n')
                     || ((report || self.overlay.is_none()) && msg.width() > self.size.0 as usize)
@@ -460,6 +478,14 @@ impl App {
                             row.push_str(g)
                         }
                         lines.push((row, Choice::Back))
+                    }
+                    if lines.is_empty() {
+                        let empty = match group {
+                            "alias list" => "No aliases yet. Choose Add alias to create one.",
+                            "trigger list" => "No triggers yet. Choose Add trigger to create one.",
+                            _ => "Empty result",
+                        };
+                        lines.push((empty.into(), Choice::Back));
                     }
                     self.overlay(list_title.unwrap_or("Details"), lines);
                 } else {
@@ -908,6 +934,13 @@ fn dashboard_category(o: &Overlay) -> usize {
         .unwrap_or(0)
 }
 
+fn automation_command(template: &str) -> bool {
+    matches!(
+        template.split_whitespace().next(),
+        Some("scope" | "alias" | "trigger")
+    )
+}
+
 fn dashboard_group(category: &str, label: &str, choice: &Choice) -> &'static str {
     match category {
         "Worlds" => match choice {
@@ -928,15 +961,11 @@ fn dashboard_group(category: &str, label: &str, choice: &Choice) -> &'static str
                 "Manage panes"
             }
         }
-        "Automation" => {
-            if label.to_lowercase().contains("alias") {
-                "Aliases"
-            } else if label.to_lowercase().contains("trigger") {
-                "Triggers"
-            } else {
-                "Rules"
-            }
-        }
+        "Automation" => match choice {
+            Choice::Form(_, cmd) if cmd.starts_with("alias ") => "Aliases · outgoing commands",
+            Choice::Form(_, cmd) if cmd.starts_with("trigger ") => "Triggers · incoming text",
+            _ => "Rules",
+        },
         "Settings" => {
             if matches!(choice, Choice::Menu(_)) {
                 "Interface"
@@ -1271,7 +1300,19 @@ impl App {
                 status = form.hint(&self.controls);
             } else if o.dashboard {
                 self.draw_dashboard(o, &mut rows, &accent);
-                status = format!(" {}  ·  {} actions", o.title, o.items.len());
+                status = if o.title == "Automation" {
+                    self.sessions.get(self.active).map_or_else(
+                        || " Connect to a world to manage automation".into(),
+                        |s| {
+                            format!(
+                                " Editing {} rules · Lists and previews include inherited rules",
+                                s.panes.edit_scope()
+                            )
+                        },
+                    )
+                } else {
+                    format!(" {}  ·  {} actions", o.title, o.items.len())
+                };
             } else {
                 rows[1] = format!("{accent}{}\x1b[0m", clip(&format!("  {}", o.title), w));
                 let n = h - 5;
@@ -1581,6 +1622,35 @@ mod tests {
     fn submit(app: &mut App, line: &str) -> Result<()> {
         app.editor().set_text(line);
         app.key(action("enter"))
+    }
+
+    #[test]
+    fn automation_groups_are_contiguous_and_offline_forms_explain_connection_requirement() {
+        let (mut app, _rx, root) = test_app();
+        app.menu("Automation");
+        let page = app.overlay.as_ref().unwrap();
+        let groups: Vec<_> = dashboard_lines(page)
+            .into_iter()
+            .filter_map(|(index, label)| index.is_none().then_some(label))
+            .collect();
+        assert_eq!(
+            groups,
+            [
+                "Rules",
+                "Aliases · outgoing commands",
+                "Triggers · incoming text"
+            ]
+        );
+        let add = page
+            .items
+            .iter()
+            .find(|(label, _)| label == "Add alias")
+            .unwrap()
+            .1
+            .clone();
+        assert!(app.choose(add).unwrap_err().contains("Connect to a world"));
+        assert_eq!(app.overlay.unwrap().title, "Automation");
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

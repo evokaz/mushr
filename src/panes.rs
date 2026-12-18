@@ -20,7 +20,15 @@ mod view;
 pub const MENU: &[(&str, &str)] = &[
     ("Rule scope", "scope <global|world|character>"),
     ("List aliases", "alias list"),
+    ("Add alias", "alias add <name> <template>"),
+    ("Preview alias", "alias preview <command>"),
+    ("Remove alias", "alias remove <name>"),
     ("List triggers", "trigger list"),
+    (
+        "Add trigger",
+        "trigger add <name> literal|regex <pattern> <actions>",
+    ),
+    ("Preview trigger", "trigger preview <text>"),
     ("Enable trigger", "trigger enable <name>"),
     ("Disable trigger", "trigger disable <name>"),
     ("Trigger priority", "trigger priority <name> <integer>"),
@@ -29,19 +37,11 @@ pub const MENU: &[(&str, &str)] = &[
         "trigger case <name> <sensitive|insensitive>",
     ),
     ("Trigger suppression", "trigger suppress <name> <on|off>"),
+    ("Remove trigger", "trigger remove <name>"),
     ("Swap panes", "pane swap <name>"),
     ("Reset layout", "pane reset"),
     ("Timestamps", "timestamps <on|off>"),
     ("Scrollback", "pane limit <lines>"),
-    ("Add alias", "alias add <name> <template>"),
-    ("Remove alias", "alias remove <name>"),
-    ("Preview alias", "alias preview <command>"),
-    (
-        "Add trigger",
-        "trigger add <name> literal|regex <pattern> [actions]",
-    ),
-    ("Remove trigger", "trigger remove <name>"),
-    ("Preview trigger", "trigger preview <text>"),
     ("Split pane", "pane split <h|v> [name]"),
     ("Remove pane", "pane remove <name>"),
     ("Hide pane", "pane hide <name>"),
@@ -163,11 +163,17 @@ impl Panes {
     pub fn edit_scope(&self) -> &str {
         &self.scope
     }
-    pub fn timestamps_enabled(&self) -> bool {
-        self.timestamps
+    pub fn available_scopes(&self) -> &'static [&'static str] {
+        if self.world.is_some() && self.character.is_some() {
+            &["global", "world", "character"]
+        } else if self.world.is_some() {
+            &["global", "world"]
+        } else {
+            &["global"]
+        }
     }
-    pub fn edit_triggers(&self) -> &[crate::automation::TriggerRule] {
-        let rules = match self.scope.as_str() {
+    fn edit_rules(&self) -> Option<&crate::automation::AutomationRules> {
+        match self.scope.as_str() {
             "global" => Some(&self.registry.global),
             "world" => self
                 .world
@@ -179,8 +185,43 @@ impl Panes {
                 .and_then(|w| self.registry.characters.get(w))
                 .and_then(|c| self.character.as_ref().and_then(|id| c.get(id))),
             _ => None,
+        }
+    }
+    pub fn edit_aliases(&self) -> &[AliasRule] {
+        self.edit_rules().map_or(&[], |r| r.aliases.as_slice())
+    }
+    fn rule_origin(&self, name: &str, trigger: bool) -> &'static str {
+        let contains = |rules: &crate::automation::AutomationRules| {
+            if trigger {
+                rules.triggers.iter().any(|r| r.name == name)
+            } else {
+                rules.aliases.iter().any(|r| r.name == name)
+            }
         };
-        rules.map_or(&[], |r| r.triggers.as_slice())
+        if self
+            .world
+            .as_ref()
+            .and_then(|w| self.registry.characters.get(w))
+            .and_then(|c| self.character.as_ref().and_then(|id| c.get(id)))
+            .is_some_and(contains)
+        {
+            "character"
+        } else if self
+            .world
+            .as_ref()
+            .and_then(|w| self.registry.worlds.get(w))
+            .is_some_and(contains)
+        {
+            "world"
+        } else {
+            "global"
+        }
+    }
+    pub fn timestamps_enabled(&self) -> bool {
+        self.timestamps
+    }
+    pub fn edit_triggers(&self) -> &[crate::automation::TriggerRule] {
+        self.edit_rules().map_or(&[], |r| r.triggers.as_slice())
     }
     pub fn title(&self, pane: &str) -> Option<&str> {
         self.titles.get(pane).map(String::as_str)
@@ -281,6 +322,9 @@ impl Panes {
         let Some(section) = parts.first().map(String::as_str) else {
             return Ok(String::new());
         };
+        if matches!(section, "alias" | "trigger") {
+            self.reload_automation()?;
+        }
         match section {
             "alias" => self.alias_command(&parts),
             "trigger" => self.trigger_command(&parts),
@@ -299,7 +343,7 @@ impl Panes {
             }
             "save" => self.persist().map(|()| "saved".to_owned()),
             "reload" => {
-                self.reload()?;
+                self.reload_automation()?;
                 Ok("reloaded".to_owned())
             }
             "help" => Ok("alias, trigger, pane, scroll, save, reload".to_owned()),
@@ -311,13 +355,21 @@ impl Panes {
         match parts.get(1).map(String::as_str) {
             Some("add") if parts.len() >= 4 => {
                 let name = parts[2].clone();
+                if name.is_empty() || name.starts_with('/') || name.contains(char::is_whitespace)
+                    || parse_command(&name).as_deref() != Ok(std::slice::from_ref(&name))
+                {
+                    return Err("Use a single alias word without a leading slash, quotes or escapes".into());
+                }
                 self.modify_scope(|rules| rules.add_alias(AliasRule::new(&name, parts[3..].join(" "))))?;
                 Ok(format!("alias {} saved", name))
             }
             Some("remove") | Some("del") if parts.len() == 3 => {
+                if !self.edit_aliases().iter().any(|r| r.name == parts[2]) {
+                    return Err(format!("No such alias at {} scope", self.scope));
+                }
                 let name = parts[2].clone(); self.modify_scope(|rules| { rules.remove_alias(&name); })?; Ok(format!("alias {} removed", name))
             }
-            Some("list") => Ok(self.aliases.iter().map(|r| format!("{} = {}", r.name, r.template)).collect::<Vec<_>>().join("\n")),
+            Some("list") => Ok(self.aliases.iter().map(|r| format!("{} = {} [{}]", r.name, r.template, self.rule_origin(&r.name, false))).collect::<Vec<_>>().join("\n")),
             Some("preview") if parts.len() >= 3 => self.expand(&parts[2..].join(" ")),
             _ => Err("alias syntax: alias add <name> <template> | alias remove <name> | alias list | alias preview <command>".into()),
         }
@@ -361,7 +413,19 @@ impl Panes {
             Some("case") if parts.len() == 4 => { let sensitive = match parts[3].as_str() { "sensitive" | "on" => true, "insensitive" | "off" => false, _ => return Err("trigger case expects sensitive or insensitive".into()) }; let name = parts[2].clone(); self.modify_scope(|rules| set_trigger(rules, &name, |rule| rule.case_sensitive = sensitive))?; Ok(format!("trigger {} case updated", name)) }
             Some("suppress") if parts.len() == 4 => { let suppress = parse_bool(&parts[3])?; let name = parts[2].clone(); self.modify_scope(|rules| set_trigger(rules, &name, |rule| rule.suppress = suppress))?; Ok(format!("trigger {} suppression updated", name)) }
             Some("preview") if parts.len() >= 3 => { let matches = self.router.trigger_set().evaluate(&parts[2..].join(" ")); if matches.is_empty() { Ok("no matches".into()) } else { Ok(matches.iter().map(|matched| format!("{}: {}", matched.name, matched.actions.iter().map(action_name).collect::<Vec<_>>().join(", "))).collect::<Vec<_>>().join("\n")) } }
-            Some("list") => Ok(self.registry.effective(self.world.as_deref(), self.character.as_deref()).triggers.iter().map(|rule| format!("{} [{}]", rule.name, if rule.enabled { "enabled" } else { "disabled" })).collect::<Vec<_>>().join("\n")),
+            Some("list") => {
+                let rules = self.registry.effective(self.world.as_deref(), self.character.as_deref());
+                Ok(rules.triggers.iter().map(|rule| {
+                    let state = if rule.enabled { "enabled" } else { "disabled" };
+                    let origin = self.rule_origin(&rule.name, true);
+                    let (kind, pattern) = match &rule.pattern {
+                        TriggerPattern::Literal(text) => ("literal", text),
+                        TriggerPattern::Regex(text) => ("regex", text),
+                    };
+                    let actions = rule.actions.iter().map(action_name).collect::<Vec<_>>().join(", ");
+                    format!("{} [{state}, {origin}] {kind} {pattern} → {actions}", rule.name)
+                }).collect::<Vec<_>>().join("\n"))
+            }
             _ => Err("trigger syntax: trigger add <name> literal|regex <pattern> [bell|hide|activity|move:name|copy:name|highlight:fg] | trigger enable|disable <name> | trigger priority <name> <n> | trigger case <name> sensitive|insensitive | trigger suppress <name> on|off | trigger preview <text>".into()),
         }
     }
@@ -453,7 +517,15 @@ Ok(self.active.clone()) }
             .trigger_set()
             .map_err(|e| e.to_string())
             .and_then(|_| self.refresh_automation())
-            .and_then(|_| self.persist())
+            .and_then(|_| {
+                fs::create_dir_all(&self.store.paths.root).map_err(|e| e.to_string())?;
+                crate::config::write_json_atomic(
+                    self.store.paths.root.join("automation.json").as_path(),
+                    &self.registry,
+                    false,
+                )
+                .map_err(|e| e.to_string())
+            })
         {
             self.registry = prev;
             self.refresh_automation()?;
@@ -493,20 +565,19 @@ Ok(self.active.clone()) }
         Ok(())
     }
 
-    fn reload(&mut self) -> Result<(), String> {
-        self.registry = load_registry(&self.store)?;
-        self.refresh_automation()
+    pub fn reload_automation(&mut self) -> Result<(), String> {
+        let registry = load_registry(&self.store)?;
+        let effective = registry.effective(self.world.as_deref(), self.character.as_deref());
+        let triggers = effective.trigger_set().map_err(|e| e.to_string())?;
+        self.registry = registry;
+        self.aliases = effective.alias_table();
+        *self.router.trigger_set_mut() = triggers;
+        Ok(())
     }
 
     fn persist(&self) -> Result<(), String> {
         fs::create_dir_all(&self.store.paths.root).map_err(|e| e.to_string())?;
         fs::create_dir_all(self.store.paths.layouts_directory()).map_err(|e| e.to_string())?;
-        crate::config::write_json_atomic(
-            self.store.paths.root.join("automation.json").as_path(),
-            &self.registry,
-            false,
-        )
-        .map_err(|e| e.to_string())?;
         crate::config::write_json_atomic(
             layout_path(
                 &self.store,
@@ -719,7 +790,23 @@ fn set_trigger(
     }
 }
 fn action_name(a: &TriggerAction) -> String {
-    format!("{a:?}")
+    match a {
+        TriggerAction::Bell => "Bell".into(),
+        TriggerAction::Activity => "Mark activity".into(),
+        TriggerAction::Hide => "Hide from main".into(),
+        TriggerAction::MoveTo(pane) => format!("Move to {pane}"),
+        TriggerAction::CopyTo(pane) => format!("Copy to {pane}"),
+        TriggerAction::Highlight {
+            foreground,
+            background,
+        } => {
+            let fg = foreground.as_deref().unwrap_or("default");
+            match background {
+                Some(bg) => format!("Highlight {fg} on {bg}"),
+                None => format!("Highlight {fg}"),
+            }
+        }
+    }
 }
 fn parse_actions(parts: &[String]) -> Vec<TriggerAction> {
     parts
@@ -840,7 +927,17 @@ mod tests {
         p.command("trigger add test literal hello move:pages bell case=off")
             .unwrap();
         assert!(p.command("trigger add test regex [ hide").is_err());
-        assert!(p.command("trigger preview HELLO").unwrap().contains("Bell"));
+        assert!(p.command(r#"alias add "two words" hello"#).is_err());
+        assert!(p.command("alias add /bad hello").is_err());
+        assert_eq!(
+            p.command("trigger preview HELLO").unwrap(),
+            "test: Move to pages, Bell"
+        );
+        assert!(
+            p.command("trigger list")
+                .unwrap()
+                .contains("literal hello → Move to pages, Bell")
+        );
         p.line(cells("Hello"));
         assert!(p.command("pane remove pages").is_err());
         p.command("pane swap pages").unwrap();
@@ -849,6 +946,45 @@ mod tests {
         assert!(q.timestamps);
         assert!(q.layout.contains("pages"));
         assert_eq!(q.expand("I can't").unwrap(), "I can't");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn scope_picker_and_rules_follow_connection() {
+        let (global, root) = panes();
+        assert_eq!(global.available_scopes(), &["global"]);
+        let mut world = Panes::new(&global.store, Some("alpha"), None).unwrap();
+        assert_eq!(world.available_scopes(), &["global", "world"]);
+        world.command("alias add look look around").unwrap();
+        assert_eq!(world.edit_aliases().len(), 1);
+        world.command("scope global").unwrap();
+        assert!(world.edit_aliases().is_empty());
+        assert_eq!(world.expand("look").unwrap(), "look around");
+        let character = Panes::new(&global.store, Some("alpha"), Some("hero")).unwrap();
+        assert_eq!(
+            character.available_scopes(),
+            &["global", "world", "character"]
+        );
+        assert!(character.edit_aliases().is_empty());
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn stale_sessions_preserve_other_automation_edits() {
+        let (mut first, root) = panes();
+        let mut second = Panes::new(&first.store, Some("alpha"), None).unwrap();
+        first.command("alias add look look around").unwrap();
+        second
+            .command("trigger add page literal hello bell")
+            .unwrap();
+        second.command("alias add greet say hello").unwrap();
+        first.command("pane limit 600").unwrap();
+        first.command("alias add wave wave hello").unwrap();
+        second.command("trigger list").unwrap();
+        assert_eq!(second.expand("look").unwrap(), "look around");
+        assert_eq!(second.expand("greet").unwrap(), "say hello");
+        assert_eq!(second.expand("wave").unwrap(), "wave hello");
+        assert!(second.command("trigger list").unwrap().contains("world"));
+        assert!(second.command("alias remove look").is_err());
         fs::remove_dir_all(root).unwrap();
     }
     fn panes() -> (Panes, std::path::PathBuf) {

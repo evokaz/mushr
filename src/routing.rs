@@ -61,21 +61,20 @@ impl StyledLine {
 
     fn highlight_match(
         &mut self,
-        matched: &str,
+        start: usize,
+        end: usize,
         foreground: Option<String>,
         background: Option<String>,
     ) {
-        if matched.is_empty() {
+        if start >= end || self.plain.get(start..end).is_none() {
             return;
         }
-        if let Some(start) = self.plain.find(matched) {
-            self.highlights.push(HighlightRange {
-                start,
-                end: start + matched.len(),
-                foreground,
-                background,
-            });
-        }
+        self.highlights.push(HighlightRange {
+            start,
+            end,
+            foreground,
+            background,
+        });
     }
 }
 
@@ -180,7 +179,12 @@ impl OutputRouter {
                         foreground,
                         background,
                     } => {
-                        line.highlight_match(&matched.text, foreground.clone(), background.clone());
+                        line.highlight_match(
+                            matched.start,
+                            matched.end,
+                            foreground.clone(),
+                            background.clone(),
+                        );
                     }
                 }
             }
@@ -219,6 +223,30 @@ fn unix_seconds() -> u64 {
 mod tests {
     use super::*;
     use crate::automation::{TriggerAction, TriggerRule};
+
+    #[test]
+    fn highlight_uses_regex_match_offset_in_plain_utf8() {
+        use crate::automation::TriggerPattern;
+        let mut router = OutputRouter::new(4);
+        let mut rule = TriggerRule::literal(
+            "later",
+            "unused",
+            vec![TriggerAction::Highlight {
+                foreground: Some("red".into()),
+                background: None,
+            }],
+        );
+        // The second occurrence is selected by a context-dependent expression.
+        rule.pattern = TriggerPattern::Regex(r"\bfoo$".into());
+        router.trigger_set_mut().add(rule).unwrap();
+        router.route_ansi("é foo \x1b[31mfoo\x1b[0m");
+        let line = router.main().visible(1).next().unwrap();
+        assert_eq!(line.highlights[0].start, "é foo ".len());
+        assert_eq!(
+            &line.plain[line.highlights[0].start..line.highlights[0].end],
+            "foo"
+        );
+    }
 
     #[test]
     fn move_bell_and_highlight_route_ansi_line_to_spawn() {

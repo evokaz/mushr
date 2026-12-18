@@ -16,13 +16,23 @@ pub(super) fn initial(template: &str, panes: &Panes) -> Option<String> {
     }
 }
 
-pub(super) fn targets(template: &str, panes: &Panes) -> Vec<String> {
-    if template.starts_with("trigger ")
-        && matches!(
-            template.split_whitespace().nth(1),
-            Some("priority" | "case" | "suppress" | "enable" | "disable" | "remove")
-        )
-    {
+pub(crate) fn requires_rule(template: &str) -> bool {
+    template == "alias remove <name>"
+        || (template.starts_with("trigger ")
+            && !template.starts_with("trigger add ")
+            && !template.starts_with("trigger preview ")
+            && template.contains("<name>"))
+}
+
+pub(crate) fn targets(template: &str, panes: &Panes) -> Vec<String> {
+    if template == "alias remove <name>" {
+        return panes
+            .edit_aliases()
+            .iter()
+            .map(|a| a.name.clone())
+            .collect();
+    }
+    if requires_rule(template) {
         return panes
             .edit_triggers()
             .iter()

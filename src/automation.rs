@@ -294,6 +294,9 @@ pub struct CompiledTrigger {
 pub struct TriggerMatch {
     pub name: String,
     pub text: String,
+    /// Byte offsets in the ANSI-stripped UTF-8 input.
+    pub start: usize,
+    pub end: usize,
     /// Capturing groups, excluding the complete match at index zero.
     pub captures: Vec<String>,
     pub actions: Vec<TriggerAction>,
@@ -302,15 +305,20 @@ pub struct TriggerMatch {
 
 impl CompiledTrigger {
     pub fn apply(&self, input: &str) -> Option<TriggerMatch> {
+        self.apply_plain(&strip_ansi(input))
+    }
+
+    fn apply_plain(&self, plain: &str) -> Option<TriggerMatch> {
         if !self.enabled {
             return None;
         }
-        let plain = strip_ansi(input);
-        let captures = self.regex.captures(&plain)?;
+        let captures = self.regex.captures(plain)?;
         let full = captures.get(0)?;
         Some(TriggerMatch {
             name: self.name.clone(),
             text: full.as_str().to_owned(),
+            start: full.start(),
+            end: full.end(),
             captures: captures
                 .iter()
                 .skip(1)
@@ -356,8 +364,9 @@ impl TriggerSet {
 
     pub fn evaluate(&self, input: &str) -> Vec<TriggerMatch> {
         let mut matches = Vec::new();
+        let plain = strip_ansi(input);
         for trigger in &self.triggers {
-            if let Some(found) = trigger.apply(input) {
+            if let Some(found) = trigger.apply_plain(&plain) {
                 let suppress = found.suppress;
                 matches.push(found);
                 if suppress {
@@ -417,7 +426,11 @@ impl AutomationRules {
     pub fn trigger_set(&self) -> Result<TriggerSet, TriggerCompileError> {
         let mut set = TriggerSet::new();
         for rule in &self.triggers {
-            set.add(rule.clone())?;
+            // Disabled rules can be retained as drafts without preventing
+            // unrelated active rules from running.
+            if rule.enabled {
+                set.add(rule.clone())?;
+            }
         }
         Ok(set)
     }
@@ -513,62 +526,77 @@ fn default_case_sensitive() -> bool {
 /// The returned string retains ordinary Unicode and control characters such as
 /// newlines, while styling and terminal commands are removed.
 pub fn strip_ansi(input: &str) -> String {
-    let bytes = input.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == 0x1b {
-            i += 1;
-            if i >= bytes.len() {
-                break;
-            }
-            match bytes[i] {
-                b'[' => {
-                    i += 1;
-                    while i < bytes.len() {
-                        let c = bytes[i];
-                        i += 1;
-                        if (0x40..=0x7e).contains(&c) {
-                            break;
-                        }
-                    }
+    let mut chars = input.chars().peekable();
+    let mut out = String::with_capacity(input.len());
+    while let Some(c) = chars.next() {
+        let control = if c == '\u{1b}' {
+            match chars.next() {
+                Some('[') => Some('['),
+                Some(']') => Some(']'),
+                // Preserve a non-ASCII character following an unknown escape.
+                Some(next) if !next.is_ascii() => {
+                    out.push(next);
+                    None
                 }
-                b']' => {
-                    i += 1;
-                    while i < bytes.len() {
-                        if bytes[i] == 0x07 {
-                            i += 1;
-                            break;
-                        }
-                        if bytes[i] == 0x1b && bytes.get(i + 1) == Some(&b'\\') {
-                            i += 2;
-                            break;
-                        }
-                        i += 1;
-                    }
-                }
-                _ => i += 1,
+                _ => None,
             }
-        } else if bytes[i] == 0x9b {
-            i += 1;
-            while i < bytes.len() {
-                let c = bytes[i];
-                i += 1;
-                if (0x40..=0x7e).contains(&c) {
-                    break;
-                }
-            }
+        } else if c == '\u{9b}' {
+            Some('[')
         } else {
-            out.push(bytes[i]);
-            i += 1;
+            out.push(c);
+            None
+        };
+        match control {
+            Some('[') => {
+                for next in chars.by_ref() {
+                    if ('\u{40}'..='\u{7e}').contains(&next) {
+                        break;
+                    }
+                }
+            }
+            Some(']') => {
+                while let Some(next) = chars.next() {
+                    if next == '\u{7}' {
+                        break;
+                    }
+                    if next == '\u{1b}' && chars.peek() == Some(&'\\') {
+                        chars.next();
+                        break;
+                    }
+                }
+            }
+            _ => {}
         }
     }
-    String::from_utf8_lossy(&out).into_owned()
+    out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ansi_stripping_preserves_unicode_and_removes_terminal_commands() {
+        assert_eq!(strip_ansi("ě؛界\x1b[31mred\x1b[0m"), "ě؛界red");
+        assert_eq!(strip_ansi("a\u{9b}31mb\x1b]title\x07c"), "abc");
+        assert_eq!(strip_ansi("a\x1b]title\x1b\\b"), "ab");
+    }
+
+    #[test]
+    fn disabled_invalid_trigger_does_not_block_active_rules() {
+        let mut rules = AutomationRules::default();
+        let mut draft = TriggerRule::literal("draft", "", vec![]);
+        draft.pattern = TriggerPattern::Regex("[".into());
+        draft.enabled = false;
+        rules.add_trigger(draft);
+        rules.add_trigger(TriggerRule::literal(
+            "active",
+            "hello",
+            vec![TriggerAction::Bell],
+        ));
+        let set = rules.trigger_set().unwrap();
+        assert_eq!(set.evaluate("\x1b[31mhello\x1b[0m")[0].name, "active");
+    }
 
     #[test]
     fn aliases_expand_quotes_and_arguments_once() {

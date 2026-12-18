@@ -2,6 +2,7 @@ use super::*;
 use mushr::config::LoginMode;
 #[path = "pane_edit.rs"]
 mod pane_edit;
+pub(super) use pane_edit::{requires_rule, targets as rule_targets};
 #[path = "profile_edit.rs"]
 mod profile_edit;
 #[path = "settings_edit.rs"]
@@ -162,7 +163,28 @@ impl Form {
     }
 
     fn default_hint(&self) -> &'static str {
-        if self.template.starts_with("character password ") {
+        if self.template.starts_with("alias add ") {
+            " Example   Name: at   Template: attack $*   ($1 = first argument)"
+        } else if self.template.starts_with("trigger add ") {
+            match self.focus {
+                0 => " Name this trigger. Reusing a name replaces the rule in this scope.",
+                1 => " ← → Choose literal text or a regular expression",
+                2 => " Enter the pattern without quotes. Example   pages you:",
+                _ => " Actions   bell  hide  activity  highlight:red  move:Pages  copy:Chat",
+            }
+        } else if self.template.starts_with("scope ") {
+            " ← → Choose which rules to edit. Character overrides world, then global."
+        } else if self.template.starts_with("alias preview ") {
+            " Enter a command such as at goblin. Nothing will be sent."
+        } else if self.template.starts_with("trigger preview ") {
+            " Enter sample incoming text to see matches without running actions."
+        } else if requires_rule(self.template) && self.focus == 0 {
+            " ← → Choose a saved rule in the current scope"
+        } else if self.template.starts_with("trigger priority ") {
+            " Higher numbers run first. Equal priorities run in name order."
+        } else if self.template.starts_with("trigger suppress ") {
+            " ← → On stops later triggers from matching the same line."
+        } else if self.template.starts_with("character password ") {
             " Password stored as plaintext"
         } else if self.template.starts_with("character add ")
             || self.template.starts_with("character edit ")
@@ -246,6 +268,13 @@ impl Form {
             if self.profile.is_none() && current.is_empty() && fixed == ["plain", "tls"] {
                 current = "plain";
             }
+            let fixed = match panes {
+                Some(panes) if self.template.starts_with("scope ") => panes.available_scopes(),
+                _ => fixed,
+            };
+            if current.is_empty() && fixed == ["literal", "regex"] {
+                current = "literal";
+            }
             options.extend(fixed.iter().map(|s| s.to_string()));
         } else if matches!(
             label,
@@ -288,7 +317,11 @@ impl Form {
             return Err(format!("No saved {}s", label.to_lowercase()));
         }
         let n = options.len();
-        let choice = match options.iter().position(|v| v.eq_ignore_ascii_case(current)) {
+        let selected = options
+            .iter()
+            .position(|v| v == current)
+            .or_else(|| options.iter().position(|v| v.eq_ignore_ascii_case(current)));
+        let choice = match selected {
             Some(i) if forward => (i + 1) % n,
             Some(i) => (i + n - 1) % n,
             None if forward => 0,
@@ -421,6 +454,8 @@ impl Form {
                         && options == ["plain", "tls"]
                     {
                         "plain"
+                    } else if editor.text().is_empty() && options == ["literal", "regex"] {
+                        "literal"
                     } else if editor.text().is_empty() {
                         "—"
                     } else {

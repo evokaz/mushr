@@ -238,13 +238,17 @@ pub(super) fn command(cmd: &str, values: &[&str]) -> Result<String, String> {
         if values.len() != 4 {
             return Err("Incorrect number of fields".into());
         }
-        let mut result = build(prefix, 3, &fields[..3], &values[..3])?;
-        if !values[3].is_empty() {
-            for action in values[3].split_whitespace() {
-                result.push(' ');
-                result.push_str(action);
-            }
+        let kind = if values[1].is_empty() {
+            "literal"
+        } else {
+            values[1]
+        };
+        let mut result = build(prefix, 3, &fields[..3], &[values[0], kind, values[2]])?;
+        if values[3].trim().is_empty() {
+            return Err("Enter at least one action, such as bell or copy:Chat".into());
         }
+        result.push(' ');
+        result.push_str(values[3].trim());
         return Ok(result);
     }
     build(prefix, fields.len(), &fields, values)
@@ -312,7 +316,10 @@ mod tests {
             command("quick <host:port>", &["::1", "4201", "tls"]).unwrap(),
             "quick tls://[::1]:4201"
         );
-        let trigger = "trigger add <name> literal|regex <pattern> [actions]";
+        let trigger = "trigger add <name> literal|regex <pattern> <actions>";
+        assert!(command(trigger, &["pages", "", "pages you:", " "]).is_err());
+        let default = command(trigger, &["pages", "", "pages you:", "bell"]).unwrap();
+        assert_eq!(parse_command(&default).unwrap()[3], "literal");
         let result = command(
             trigger,
             &["pages", "regex", "pages you:", "move:Pages bell"],
