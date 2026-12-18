@@ -53,11 +53,11 @@ with tempfile.TemporaryDirectory() as home:
         key(b"\x1b[D")  # Return to sidebar
         time.sleep(0.15)
         key(b"\x1b[B")  # Settings
-        wait_for(b"Bind shortcut", b"History settings")
+        wait_for(b"Keyboard shortcuts", b"History settings")
         key(b"\x1b[C")  # First action in Settings
         time.sleep(0.15)
-        key(b"\x1b[B\x1b[B\x1b[B\r")
-        wait_for(b"Bind shortcut")
+        key(b"\x1b[B\x1b[B\r")
+        wait_for(b"Primary", b"Secondary", b"Enter  Change")
         key(b"\x1b")  # Return from form
         time.sleep(0.2)
         key(b"\x1b")  # Close dashboard
@@ -91,11 +91,13 @@ with tempfile.TemporaryDirectory() as home:
         key(b"\x1b[D")  # Return to categories
         time.sleep(0.15)
         key(b"\x1b[B\x1b[B\x1b[B\x1b[B")  # Settings
-        wait_for(b"Bind shortcut")
-        key(b"\x1b[C\x1b[B\x1b[B\x1b[B\r")
-        wait_for(b"Bind shortcut")
-        key(b"f12\t\x1b[C\t\r")  # Existing action can be changed with arrows
-        wait_for(b"bound f12")
+        wait_for(b"Keyboard shortcuts")
+        key(b"\x1b[C\x1b[B\x1b[B\r")
+        wait_for(b"Primary", b"Secondary", b"Enter  Change")
+        key(b"+")  # Add an alternate binding to the first action
+        time.sleep(0.15)
+        key(b"\x1b[24~")  # F12
+        wait_for(b"F12 assigned to Keyboard shortcuts")
         time.sleep(0.15)
         key(b"\x1b")  # Return to categories
         time.sleep(0.2)

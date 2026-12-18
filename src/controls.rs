@@ -12,6 +12,7 @@ use std::{collections::BTreeMap, fs, io, path::PathBuf};
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Key {
     Text(char),
+    Shortcut(String),
     Paste(String),
     Mouse(usize, usize, u16, bool),
     Action(String),
@@ -32,6 +33,8 @@ struct ControlsFile {
     bindings: BTreeMap<String, String>,
     #[serde(default = "default_mouse")]
     mouse: bool,
+    #[serde(default)]
+    order: Vec<String>,
 }
 
 fn default_mouse() -> bool {
@@ -126,6 +129,7 @@ fn allowed_action(action: &str) -> bool {
 
 pub struct Controls {
     bindings: BTreeMap<String, String>,
+    order: Vec<String>,
     mouse: bool,
     pending: Vec<u8>,
     paste: Option<Vec<u8>>,
@@ -141,6 +145,7 @@ impl Controls {
             Err(error) if error.kind() == io::ErrorKind::NotFound => ControlsFile {
                 bindings: default_bindings(),
                 mouse: default_mouse(),
+                order: Vec::new(),
             },
             Err(error) => return Err(format!("could not read {}: {error}", path.display())),
         };
@@ -171,8 +176,21 @@ impl Controls {
             }
             bindings.insert(key, action);
         }
+        let mut order = Vec::new();
+        // Prefer function keys for existing files without an explicit order.
+        for key in file
+            .order
+            .into_iter()
+            .chain(["f7".into(), "f8".into()])
+            .chain(bindings.keys().cloned())
+        {
+            if bindings.contains_key(&key) && !order.contains(&key) {
+                order.push(key);
+            }
+        }
         Ok(Self {
             bindings,
+            order,
             mouse: file.mouse,
             pending: Vec::new(),
             paste: None,
@@ -185,6 +203,15 @@ impl Controls {
 
     /// Decode keyboard and SGR mouse input. `timeout` means that no byte is expected immediately.
     pub fn feed(&mut self, bytes: &[u8], timeout: bool) -> Vec<Key> {
+        self.feed_mode(bytes, timeout, false)
+    }
+
+    /// Decode physical shortcut keys without applying the current bindings.
+    pub fn feed_raw(&mut self, bytes: &[u8], timeout: bool) -> Vec<Key> {
+        self.feed_mode(bytes, timeout, true)
+    }
+
+    fn feed_mode(&mut self, bytes: &[u8], timeout: bool, raw: bool) -> Vec<Key> {
         self.pending.extend_from_slice(bytes);
         let mut result = Vec::new();
         loop {
@@ -219,7 +246,7 @@ impl Controls {
                     Decode::Consumed(count, key) => {
                         self.pending.drain(..count);
                         if let Some(decoded) = key
-                            && let Some(key) = self.apply(decoded)
+                            && let Some(key) = self.apply(decoded, raw)
                         {
                             result.push(key);
                         }
@@ -233,11 +260,11 @@ impl Controls {
             }
             let byte = self.pending[0];
             let key = match byte {
-                3 => self.action("ctrl-c"),
-                8 | 127 => self.action("backspace"),
-                9 => self.action("tab"),
-                10 | 13 => self.action("enter"),
-                1..=26 => self.action(&format!("ctrl-{}", (byte + 96) as char)),
+                3 => self.decode_action("ctrl-c", raw),
+                8 | 127 => self.decode_action("backspace", raw),
+                9 => self.decode_action("tab", raw),
+                10 | 13 => self.decode_action("enter", raw),
+                1..=26 => self.decode_action(&format!("ctrl-{}", (byte + 96) as char), raw),
                 0..=31 => None,
                 _ => match std::str::from_utf8(&self.pending) {
                     Ok(text) => {
@@ -287,8 +314,9 @@ impl Controls {
                 {
                     return Err(format!("{key} already runs {old}. Unbind it first."));
                 }
-                self.bindings.insert(key.clone(), action.clone());
-                self.save().map_err(|error| error.to_string())?;
+                if self.bindings.get(&key) != Some(&action) {
+                    self.remap(&action, None, Some(&key))?;
+                }
                 Ok(format!("bound {key} to {action}"))
             }
             ["unbind", key] => {
@@ -299,19 +327,37 @@ impl Controls {
                 {
                     return Err(format!("Bind another key to {action} first"));
                 }
-                self.bindings.remove(&key);
-                self.save().map_err(|error| error.to_string())?;
+                if let Some(action) = self.bindings.get(&key).cloned() {
+                    self.remap(&action, Some(&key), None)?;
+                }
                 Ok(format!("unbound {key}"))
             }
             ["reset"] => {
+                let previous = (self.bindings.clone(), self.order.clone(), self.mouse);
                 self.bindings = default_bindings();
+                self.order = ["f7".into(), "f8".into()]
+                    .into_iter()
+                    .chain(
+                        self.bindings
+                            .keys()
+                            .filter(|k| k.as_str() != "f7" && k.as_str() != "f8")
+                            .cloned(),
+                    )
+                    .collect();
                 self.mouse = default_mouse();
-                self.save().map_err(|error| error.to_string())?;
+                if let Err(error) = self.save() {
+                    (self.bindings, self.order, self.mouse) = previous;
+                    return Err(error.to_string());
+                }
                 Ok("shortcuts reset".into())
             }
             ["mouse", value] if *value == "on" || *value == "off" => {
+                let previous = self.mouse;
                 self.mouse = *value == "on";
-                self.save().map_err(|error| error.to_string())?;
+                if let Err(error) = self.save() {
+                    self.mouse = previous;
+                    return Err(error.to_string());
+                }
                 Ok(format!(
                     "mouse {}",
                     if self.mouse { "enabled" } else { "disabled" }
@@ -329,10 +375,68 @@ impl Controls {
     }
 
     pub fn key_for_action(&self, action: &str) -> Option<&str> {
-        self.bindings
+        self.order
             .iter()
-            .find(|(_, value)| *value == action)
-            .map(|(key, _)| key.as_str())
+            .find(|key| self.bindings.get(*key).is_some_and(|a| a == action))
+            .map(String::as_str)
+    }
+    pub fn keys_for_action(&self, action: &str) -> Vec<String> {
+        self.order
+            .iter()
+            .filter(|key| self.bindings.get(*key).is_some_and(|a| a == action))
+            .cloned()
+            .collect()
+    }
+    /// Replace, add or remove a binding in one saved operation.
+    pub fn remap(
+        &mut self,
+        action: &str,
+        old: Option<&str>,
+        new: Option<&str>,
+    ) -> Result<(), String> {
+        if !allowed_action(action) {
+            return Err(format!("unknown action: {action}"));
+        }
+        let old = old.map(normalize_key).transpose()?;
+        let new = new.map(normalize_key).transpose()?;
+        if let Some(key) = &old
+            && self.bindings.get(key).map(String::as_str) != Some(action)
+        {
+            return Err(format!("{key} is not bound to {action}"));
+        }
+        let previous = self.bindings.clone();
+        let previous_order = self.order.clone();
+        // Insert a replacement at the old key's position. New alternatives go last.
+        let position = old
+            .as_ref()
+            .and_then(|key| self.order.iter().position(|k| k == key));
+        if let Some(key) = &old {
+            self.bindings.remove(key);
+            self.order.retain(|k| k != key);
+        }
+        if let Some(key) = new {
+            self.bindings.insert(key.clone(), action.into());
+            self.order.retain(|k| k != &key);
+            self.order.insert(
+                position.unwrap_or(self.order.len()).min(self.order.len()),
+                key,
+            );
+        }
+        for required in ["enter", "esc", "menu", "down", "up"] {
+            if previous.values().any(|a| a == required)
+                && !self.bindings.values().any(|a| a == required)
+            {
+                self.bindings = previous;
+                self.order = previous_order;
+                return Err(format!("Bind another key to {required} first"));
+            }
+        }
+        if let Err(error) = self.save() {
+            self.bindings = previous;
+            self.order = previous_order;
+            return Err(error.to_string());
+        }
+        Ok(())
     }
     pub fn bindings(&self) -> Vec<String> {
         self.bindings
@@ -343,9 +447,16 @@ impl Controls {
     fn action(&self, key: &str) -> Option<Key> {
         self.bindings.get(key).cloned().map(Key::Action)
     }
-    fn apply(&self, key: DecodedKey) -> Option<Key> {
+    fn decode_action(&self, key: &str, raw: bool) -> Option<Key> {
+        if raw {
+            Some(Key::Shortcut(key.into()))
+        } else {
+            self.action(key)
+        }
+    }
+    fn apply(&self, key: DecodedKey, raw: bool) -> Option<Key> {
         match key {
-            DecodedKey::Token(token) => self.action(&token),
+            DecodedKey::Token(token) => self.decode_action(&token, raw),
             DecodedKey::Mouse(x, y, button, release) if self.mouse => {
                 Some(Key::Mouse(x, y, button, release))
             }
@@ -358,6 +469,7 @@ impl Controls {
             &ControlsFile {
                 bindings: self.bindings.clone(),
                 mouse: self.mouse,
+                order: self.order.clone(),
             },
             false,
         )
@@ -597,5 +709,48 @@ mod tests {
             vec![Key::Action("esc".into())]
         );
         assert_eq!(controls.feed(b"", true), vec![Key::Action("esc".into())]);
+    }
+
+    #[test]
+    fn raw_capture_and_remap_preserve_physical_keys() {
+        let mut controls = controls();
+        assert!(controls.feed_raw(b"\x1b[2", false).is_empty());
+        assert_eq!(
+            controls.feed_raw(b"4~", false),
+            vec![Key::Shortcut("f12".into())]
+        );
+        assert_eq!(
+            controls.feed_raw(b"\x03", false),
+            vec![Key::Shortcut("ctrl-c".into())]
+        );
+        controls.remap("menu", Some("f2"), Some("f12")).unwrap();
+        assert_eq!(controls.keys_for_action("menu"), vec!["f12"]);
+        assert!(controls.remap("worlds", None, Some("f12")).is_err());
+        assert_eq!(controls.binding("f12"), Some("menu"));
+        controls.remap("worlds", Some("f3"), Some("f4")).unwrap();
+        assert_eq!(controls.binding("f4"), Some("worlds"));
+        assert_eq!(controls.binding("f3"), None);
+        assert_eq!(
+            controls.feed(b"\x1b[24~", false),
+            vec![Key::Action("menu".into())]
+        );
+    }
+    #[test]
+    fn shortcut_order_survives_replacement_removal_and_reload() {
+        let mut controls = controls();
+        assert_eq!(controls.keys_for_action("prev"), vec!["f7", "ctrl-left"]);
+        controls.remap("prev", Some("f7"), Some("f12")).unwrap();
+        controls.remap("prev", None, Some("alt-p")).unwrap();
+        assert_eq!(
+            controls.keys_for_action("prev"),
+            vec!["f12", "ctrl-left", "alt-p"]
+        );
+        controls.remap("prev", Some("f12"), None).unwrap();
+        assert_eq!(controls.key_for_action("prev"), Some("ctrl-left"));
+        let store = ConfigStore::new(ConfigPaths::new(
+            controls.path.parent().unwrap().to_path_buf(),
+        ));
+        let reloaded = Controls::new(&store).unwrap();
+        assert_eq!(reloaded.keys_for_action("prev"), vec!["ctrl-left", "alt-p"]);
     }
 }

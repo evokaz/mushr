@@ -314,7 +314,7 @@ impl App {
     fn event(&mut self, event: Event) {
         let id = match &event {
             Event::Input(bytes) => {
-                let keys = self.controls.feed(bytes, false);
+                let keys = self.controls.feed_raw(bytes, false);
                 self.keys(keys);
                 return;
             }
@@ -462,7 +462,7 @@ fn main() -> io::Result<()> {
             }
         }
         if last.elapsed() > Duration::from_millis(65) {
-            let keys = app.controls.feed(&[], true);
+            let keys = app.controls.feed_raw(&[], true);
             dirty |= !keys.is_empty();
             app.keys(keys)
         }

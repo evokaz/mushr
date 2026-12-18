@@ -405,17 +405,71 @@ fn profile_actions_live_in_worlds_and_configuration_in_settings() {
         "Connection protocols",
         "Appearance",
         "Keyboard shortcuts",
-        "Bind shortcut",
         "Show settings",
         "History settings",
     ] {
         assert!(items.iter().any(|(name, _)| name == label), "{label}");
     }
-    for label in profile_actions
-        .into_iter()
-        .chain(["Set character password", "Logging settings"])
-    {
+    for label in profile_actions.into_iter().chain([
+        "Set character password",
+        "Logging settings",
+        "Bind shortcut",
+        "Unbind shortcut",
+    ]) {
         assert!(!items.iter().any(|(name, _)| name == label), "{label}");
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn shortcut_editor_captures_before_dispatch_and_confirms_moves() {
+    let (mut app, _rx, root) = test_app();
+    let send = |app: &mut App, bytes: &[u8]| {
+        let keys = app.controls.feed_raw(bytes, true);
+        app.keys(keys);
+    };
+    send(&mut app, b"\x1bOP\r\x1b[21~");
+    assert!(app.frame().0.join("").contains("Move F10 from Quit"));
+    send(&mut app, b"\x1b");
+    assert_eq!(app.controls.binding("f10"), Some("quit"));
+    send(&mut app, b"\r\x1b[21~\r");
+    assert_eq!(app.controls.binding("f10"), Some("help"));
+    assert_eq!(app.controls.binding("f1"), None);
+    send(&mut app, b"+\x1b[24~\x1b[3~");
+    assert_eq!(app.controls.binding("f12"), None);
+    send(&mut app, b"\x1b[B\r\x1bm");
+    assert_eq!(app.controls.binding("alt-m"), Some("menu"));
+    assert_eq!(app.controls.binding("f2"), None);
+    assert!(app.frame().0[0].contains("Alt+M Menu"));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn shortcuts_table_selects_and_edits_individual_cells() {
+    let (mut app, _rx, root) = test_app();
+    app.menu("Keyboard shortcuts");
+    let rows = app.frame().0;
+    assert!(rows[2].contains("Primary") && rows[2].contains("Secondary"));
+    assert!(rows[3].contains("│\x1b[7m F1"));
+    app.key(action("right")).unwrap();
+    assert!(app.frame().0[3].contains("│\x1b[7m —"));
+    app.key(action("enter")).unwrap();
+    app.key(Key::Shortcut("alt-k".into())).unwrap();
+    assert_eq!(app.controls.keys_for_action("help"), ["f1", "alt-k"]);
+    assert!(app.frame().0[3].contains("│\x1b[7m Alt+K"));
+    app.key(Key::Mouse(75, 4, 0, false)).unwrap();
+    app.key(Key::Shortcut("f12".into())).unwrap();
+    assert_eq!(app.controls.keys_for_action("menu"), ["f2", "f12"]);
+    app.key(action("delete")).unwrap();
+    assert_eq!(app.controls.keys_for_action("menu"), ["f2"]);
+    app.size = (32, 10);
+    let rows = app.frame().0;
+    assert!(rows[2].contains("2nd"));
+    for row in &rows[3..8] {
+        assert_eq!(
+            row.replace("\x1b[7m", "").replace("\x1b[0m", "").width(),
+            32
+        );
     }
     std::fs::remove_dir_all(root).unwrap();
 }

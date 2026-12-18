@@ -1,10 +1,10 @@
 # Keyboard and mouse
 
-Press F1 to see current bindings. Open F2 → Settings to bind, unbind or reset shortcuts. Select Bind shortcut and enter a key and action separated by a space, such as `alt-m menu`. To move the menu from F2, bind the new key first and then unbind F2. Occupied keys must be unbound before reassignment. Reset restores the default bindings and enables mouse input.
+Press F1 or open F2 → Settings → Keyboard shortcuts to view and edit shortcuts. Use Up and Down to select an action and Left and Right to select its Primary or Secondary key. Press Enter or click a key cell, then press the shortcut you want. A dash marks an empty cell. Use + to add another binding or Delete to clear the selected key. Clearing the primary key promotes the next binding. If an action has multiple alternate keys, Left and Right cycle through them in the Secondary column. Esc cancels or goes back. Press lowercase e during capture to assign Esc itself. When a key is already assigned, confirm before moving it to the selected action. Changes are saved automatically. Reset shortcuts restores the default bindings and enables mouse input.
 
 | Default | Action |
 |---|---|
-| F1, F2, F3 | Help, menu, worlds |
+| F1, F2, F3 | Keyboard shortcuts, menu, worlds |
 | F4, F5, F6 | Input history, live/history split, next pane |
 | F7, F8, F9 | Previous connection, next connection, quick connect |
 | F10, F11 | Quit with confirmation, hide the next command or toggle visibility in a password field |
@@ -15,9 +15,7 @@ Press F1 to see current bindings. Open F2 → Settings to bind, unbind or reset 
 | Page Up, Page Down, Ctrl+End | Scroll output or return to live output |
 | Ctrl+C | Open the quit prompt. Press Ctrl+C again to confirm or Esc to cancel. |
 
-To customize Ctrl+Left and Ctrl+Right, use the key names `ctrl-left` and `ctrl-right`. To move by word in the editor, bind the `wordleft` and `wordright` actions to your preferred keys.
-
-Key names include `f1` through `f12`, `alt-a` through `alt-z`, `alt-0` through `alt-9` and `ctrl-a` through `ctrl-z`. Ctrl+H, Ctrl+I, Ctrl+J and Ctrl+M share terminal codes with Backspace, Tab and Enter. Some terminals reserve additional shortcuts. Use the names in Help for navigation keys and action names.
+The editor accepts function keys, navigation keys, Alt+letter or digit, and Ctrl+letter. Ctrl+H, Ctrl+I, Ctrl+J and Ctrl+M share terminal codes with Backspace, Tab and Enter. Some terminals reserve additional shortcuts. To move by word in the input editor, select the corresponding action and assign a key.
 
 Click a connection or pane to focus it, scroll with the mouse wheel, and drag pane dividers to resize. Drag the status line above the input to resize the input area. Disable mouse input in Settings to use the terminal’s own selection and scrolling. Changes are saved in `keybindings.json` in the mushr configuration directory.
 

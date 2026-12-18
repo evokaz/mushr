@@ -3,6 +3,7 @@ mod fields;
 mod form;
 #[cfg(test)]
 mod navigation_tests;
+mod shortcuts;
 mod slash;
 #[derive(Clone)]
 enum Choice {
@@ -33,6 +34,7 @@ pub(super) struct Overlay {
     history: bool,
     dashboard: bool,
     sidebar: bool,
+    shortcuts: Option<shortcuts::Editor>,
     back: Option<Box<Self>>,
 }
 fn clip(text: &str, width: usize) -> String {
@@ -103,6 +105,7 @@ impl App {
             history: false,
             dashboard: false,
             sidebar: false,
+            shortcuts: None,
             back: self.overlay.take().map(Box::new),
         })
     }
@@ -115,7 +118,11 @@ impl App {
             return;
         }
         self.overlay(name, self.menu_items(name));
-        self.overlay.as_mut().unwrap().menu_name = Some(name);
+        let page = self.overlay.as_mut().unwrap();
+        page.menu_name = Some(name);
+        if name == "Keyboard shortcuts" {
+            page.shortcuts = Some(shortcuts::Editor::default());
+        }
     }
 
     fn menu_items(&self, name: &str) -> Items {
@@ -178,8 +185,11 @@ impl App {
                     Form("Connection protocols", slash::PROTOCOLS),
                 ));
                 items.push(("Appearance".into(), Menu("Appearance")));
-                items.push(("Keyboard shortcuts".into(), Menu("Help")));
+                items.push(("Keyboard shortcuts".into(), Menu("Keyboard shortcuts")));
                 for &(l, c) in controls::MENU {
+                    if matches!(c.split_whitespace().next(), Some("bind" | "unbind")) {
+                        continue;
+                    }
                     items.push((l.into(), Form(l, c)))
                 }
                 items.extend(profile_items);
@@ -201,9 +211,7 @@ impl App {
                     format!("mushr {} • GPL-3.0-or-later", env!("CARGO_PKG_VERSION")),
                     Back,
                 ));
-                for b in self.controls.bindings() {
-                    items.push((b, Back))
-                }
+                items.push(("Keyboard shortcuts".into(), Menu("Keyboard shortcuts")));
             }
             _ => {}
         }
@@ -576,7 +584,7 @@ impl App {
         match a {
             "menu" => self.menu("Menu"),
             "worlds" => self.menu("Worlds"),
-            "help" => self.menu("Help"),
+            "help" => self.menu("Keyboard shortcuts"),
             "quick" => self.choose(Choice::Form("Connect", slash::QUICK))?,
             "accept" => {
                 let p = self.pending.take().ok_or("Select a character")?;
@@ -655,6 +663,16 @@ impl App {
         Ok(())
     }
     pub(super) fn key(&mut self, key: Key) -> Result<()> {
+        if self.overlay.as_ref().is_some_and(|o| o.shortcuts.is_some()) {
+            return self.shortcut_key(key);
+        }
+        let key = match key {
+            Key::Shortcut(token) => match self.controls.binding(&token) {
+                Some(action) => Key::Action(action.into()),
+                None => return Ok(()),
+            },
+            other => other,
+        };
         // Escape closes menus immediately. In the command editor, two quick
         // presses clear the current draft while a single press leaves it intact.
         if self.overlay.is_none() && matches!(&key, Key::Action(a) if a == "esc") {
@@ -1227,16 +1245,26 @@ impl App {
                 rows[0].push_str(&t)
             }
         }
+        let shortcut = |action: &str| {
+            self.controls
+                .key_for_action(action)
+                .map(shortcuts::display_key)
+                .unwrap_or_else(|| format!("/{action}"))
+        };
+        let menu_key = shortcut("menu");
+        let hints = || format!("{}  Shortcuts     {menu_key}  Menu", shortcut("help"));
         rows[0].push_str(&format!(
             "{}{}\x1b[0m",
             accent,
-            clip(" mushr  •  F2 Menu ", left)
+            clip(&format!(" mushr  •  {menu_key} Menu "), left)
         ));
         let mut status = String::new();
         if let Some(o) = &self.overlay {
-            if self.startup_picker() {
+            if let Some(mode) = &o.shortcuts {
+                status = self.draw_shortcuts(o, mode, &mut rows, &accent);
+            } else if self.startup_picker() {
                 self.draw_startup(o, &mut rows, &accent);
-                status = "/commands  Search commands     F1  Shortcuts     F2  Menu".into();
+                status = format!("/commands  Search commands     {}", hints());
             } else if let Some(form) = &o.fields {
                 rows[1] = format!("{accent}{}\x1b[0m", clip(&format!("  {}", o.title), w));
                 cursor = form.draw(&mut rows, w, &accent);
@@ -1297,11 +1325,11 @@ impl App {
                 } else {
                     status = if o.title == "Worlds" && self.sessions.is_empty() && o.back.is_none()
                     {
-                        "/commands  Search commands     F1  Shortcuts     F2  Menu".into()
+                        format!("/commands  Search commands     {}", hints())
                     } else if o.history {
                         "Type to filter • Enter restores a command".into()
                     } else {
-                        "Tab  Next item     F1  Shortcuts     F2  Menu".into()
+                        format!("{}  Next item     {}", shortcut("tab"), hints())
                     }
                 }
                 if o.history || o.form.is_some() {
