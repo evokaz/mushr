@@ -80,14 +80,12 @@ fn spec(cmd: &str) -> Option<(&'static str, Vec<Spec>)> {
                 ],
             )
         }
-        "settings history <* or world or world/character> limit=number persist=on|off or inherit" => {
+        "settings history <limit=number> [persist=on|off]" => {
             (
                 "settings history",
                 vec![
-                    positional("Scope (*, world or world/character)"),
                     keyed("Limit?", "limit"),
                     keyed("Persist (on or off)?", "persist"),
-                    keyed("Inherit (on)?", "@inherit"),
                 ],
             )
         }

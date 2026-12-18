@@ -49,7 +49,7 @@ pub const MENU: &[(&str, &str)] = &[
     ),
     (
         "History settings",
-        "settings history <* or world or world/character> limit=number persist=on|off or inherit",
+        "settings history <limit=number> [persist=on|off]",
     ),
 ];
 
@@ -464,7 +464,6 @@ fn manage_character(
                 auto_login: false,
                 login: Default::default(),
                 logging: None,
-                history: None,
             };
             apply_character_fields(&mut character, &args[5..])?;
             let mut world = existing;
@@ -536,7 +535,7 @@ fn show_settings(store: &ConfigStore, args: &[String]) -> Result<String, String>
     };
     let defaults = store.load_settings().map_err(|e| e.to_string())?;
     let mut logging = defaults.logging;
-    let mut history = defaults.history;
+    let history = defaults.history;
     if id != "*" {
         let (name, ch) = id
             .split_once('/')
@@ -546,9 +545,6 @@ fn show_settings(store: &ConfigStore, args: &[String]) -> Result<String, String>
         if !world.inherit_logging {
             logging = world.logging.clone()
         }
-        if !world.inherit_history {
-            history = world.history.clone()
-        }
         if let Some(ch) = ch {
             let character = world
                 .characters
@@ -557,9 +553,6 @@ fn show_settings(store: &ConfigStore, args: &[String]) -> Result<String, String>
                 .ok_or("Unknown character")?;
             if let Some(l) = &character.logging {
                 logging = l.clone()
-            }
-            if let Some(h) = &character.history {
-                history = h.clone()
             }
         }
     }
@@ -580,8 +573,28 @@ fn show_settings(store: &ConfigStore, args: &[String]) -> Result<String, String>
 fn manage_settings(store: &ConfigStore, args: &[String]) -> Result<String, String> {
     match args.first().map(String::as_str) {
         Some("show") => show_settings(store, args),
-        Some("logging" | "history") if args.len() >= 3 => {
-            let logging = args[0] == "logging";
+        Some("history") => {
+            let mut global = store.load_settings().map_err(|e| e.to_string())?;
+            if args.len() == 1 {
+                return Err("usage: settings history limit=number persist=on|off".into());
+            }
+            for field in &args[1..] {
+                match field.split_once('=') {
+                    Some(("limit", value)) => {
+                        global.history.limit = value
+                            .parse::<usize>()
+                            .ok()
+                            .filter(|n| *n > 0)
+                            .ok_or("History limit must be positive")?
+                    }
+                    Some(("persist", value)) => global.history.persist = parse_bool(value)?,
+                    _ => return Err(format!("Invalid global history option {field}")),
+                }
+            }
+            store.save_settings(&global).map_err(|e| e.to_string())?;
+            Ok("Saved global history settings. Applies on connection.".into())
+        }
+        Some("logging") if args.len() >= 3 => {
             let target = &args[1];
             let inherit = args[2..] == ["inherit"];
             let mut global = store.load_settings().map_err(|e| e.to_string())?;
@@ -598,9 +611,6 @@ fn manage_settings(store: &ConfigStore, args: &[String]) -> Result<String, Strin
             if world.inherit_logging {
                 settings.logging = global.logging.clone()
             }
-            if world.inherit_history {
-                settings.history = global.history.clone()
-            }
             let ch = if let Some(c) = character {
                 Some(
                     world
@@ -612,65 +622,41 @@ fn manage_settings(store: &ConfigStore, args: &[String]) -> Result<String, Strin
             } else {
                 None
             };
-            if let Some(c) = &ch {
-                if let Some(l) = &c.logging {
-                    settings.logging = l.clone()
-                }
-                if let Some(h) = &c.history {
-                    settings.history = h.clone()
-                }
+            if let Some(logging) = ch.as_ref().and_then(|c| c.logging.as_ref()) {
+                settings.logging = logging.clone();
             }
             if !inherit {
                 for field in &args[2..] {
                     let k = field.split('=').next().unwrap_or_default();
-                    if !(if logging {
-                        matches!(
-                            k,
-                            "enabled"
-                                | "logging"
-                                | "timestamps"
-                                | "commands"
-                                | "ansi"
-                                | "filename"
-                                | "directory"
-                                | "rotation"
-                        )
-                    } else {
-                        matches!(k, "limit" | "persist")
-                    }) {
+                    if !matches!(
+                        k,
+                        "enabled"
+                            | "logging"
+                            | "timestamps"
+                            | "commands"
+                            | "ansi"
+                            | "filename"
+                            | "directory"
+                            | "rotation"
+                    ) {
                         return Err(format!("Invalid {} option {k}", args[0]));
                     }
                 }
                 settings = apply_world_fields(settings, &args[2..])?;
             }
             if id == "*" {
-                if logging {
-                    global.logging = if inherit {
-                        Default::default()
-                    } else {
-                        settings.logging
-                    }
+                global.logging = if inherit {
+                    Default::default()
                 } else {
-                    global.history = if inherit {
-                        Default::default()
-                    } else {
-                        settings.history
-                    }
-                }
+                    settings.logging
+                };
                 store.save_settings(&global).map_err(|e| e.to_string())?;
             } else {
                 if let Some(c) = ch {
-                    if logging {
-                        c.logging = (!inherit).then_some(settings.logging)
-                    } else {
-                        c.history = (!inherit).then_some(settings.history)
-                    }
-                } else if logging {
+                    c.logging = (!inherit).then_some(settings.logging)
+                } else {
                     world.logging = settings.logging;
                     world.inherit_logging = inherit
-                } else {
-                    world.history = settings.history;
-                    world.inherit_history = inherit
                 }
                 catalog.replace(world).map_err(catalog_error)?;
                 save_catalog(store, &catalog)?;
@@ -721,31 +707,13 @@ fn apply_world_fields(mut world: WorldProfile, fields: &[String]) -> Result<Worl
             "timestamps" => world.logging.timestamps = parse_bool(value)?,
             "commands" => world.logging.include_commands = parse_bool(value)?,
             "ansi" => world.logging.preserve_ansi = parse_bool(value)?,
-            "history-limit" => {
-                world.history.limit = value
-                    .parse()
-                    .map_err(|_| "history-limit must be a positive number".to_owned())?
-            }
-            "limit" => {
-                world.history.limit = value
-                    .parse()
-                    .map_err(|_| "limit must be a positive number".to_owned())?
-            }
-            "persist-history" => world.history.persist = parse_bool(value)?,
-            "persist" => world.history.persist = parse_bool(value)?,
             _ => return Err(format!("unknown world field: {key}")),
         }
         match key {
             "logging" | "enabled" | "timestamps" | "commands" | "ansi" | "directory"
             | "filename" | "rotation" => world.inherit_logging = false,
-            "persist" | "persist-history" | "limit" | "history-limit" => {
-                world.inherit_history = false
-            }
             _ => {}
         }
-    }
-    if world.history.limit == 0 {
-        return Err("History limit must be positive".into());
     }
     Ok(world)
 }
@@ -837,20 +805,12 @@ impl Player {
                     .then(|| global.logging.clone())
             })
             .unwrap_or_else(|| profile.world.logging.clone());
-        let effective_history = character
-            .and_then(|character| character.history.clone())
-            .or_else(|| {
-                profile
-                    .world
-                    .inherit_history
-                    .then(|| global.history.clone())
-            })
-            .unwrap_or_else(|| profile.world.history.clone());
+        let effective_history = global.history;
         let mut effective_profile = profile.clone();
         effective_profile.world.logging = effective_logging.clone();
-        effective_profile.world.history = effective_history.clone();
+
         effective_profile.world.inherit_logging = false;
-        effective_profile.world.inherit_history = false;
+
         let profile = &effective_profile;
         let credentials = store
             .load_credentials()
@@ -897,9 +857,7 @@ impl Player {
         config.password = password.clone();
         let login = LoginMachine::new(config)
             .map_err(|error| format!("invalid login configuration: {error:?}"))?;
-        let history_path = effective_profile
-            .world
-            .history
+        let history_path = effective_history
             .persist
             .then(|| history_path(store, &effective_profile));
         let mut history = if let Some(path) = &history_path {
@@ -1041,6 +999,9 @@ impl Player {
         }
     }
 
+    pub fn history_limit(&self) -> usize {
+        self.history_limit
+    }
     pub fn history(&self) -> Vec<String> {
         self.history.clone()
     }
@@ -1155,7 +1116,7 @@ mod tests {
             "hero\tHero\tNimvale"
         );
         assert!(
-            manage(&store, "world edit ares logging=on persist-history=true")
+            manage(&store, "world edit ares logging=on")
                 .unwrap()
                 .contains("updated")
         );
@@ -1259,8 +1220,8 @@ mod tests {
         let mut world = WorldProfile::new("ares", "Ares", "mud.example", 4201);
         world.login_mode = SavedLoginMode::Prompts;
         world.logging.enabled = true;
-        world.history.persist = true;
-        world.inherit_history = false;
+        manage(&store, "settings history persist=on").unwrap();
+
         world.inherit_logging = false;
         world.characters.push(CharacterProfile {
             id: "hero".into(),
@@ -1270,7 +1231,6 @@ mod tests {
             auto_login: true,
             login: Default::default(),
             logging: None,
-            history: None,
         });
         store.save_worlds(&[world.clone()]).unwrap();
         let mut credentials = CredentialsFile::default();
@@ -1291,7 +1251,6 @@ mod tests {
                 auto_login: true,
                 login: Default::default(),
                 logging: None,
-                history: None,
             }),
         };
         let mut player = Player::new(&store, &profile).unwrap();
@@ -1323,32 +1282,35 @@ mod tests {
     }
 
     #[test]
-    fn settings_inherit_and_override_by_profile() {
+    fn history_is_global_while_logging_can_be_overridden() {
         let store = store("overrides");
         for cmd in [
             "world add a A localhost 4000",
             "character add a bob Bob Bob",
-            "settings history * limit=100",
+            "settings history limit=100",
             "settings logging * enabled=on",
-            "settings history a limit=50",
             "settings logging a/bob enabled=off",
-            "settings history a/bob limit=25",
         ] {
             manage(&store, cmd).unwrap();
         }
         let profiles = list(&store);
         let manual = Player::new(&store, &profiles[0].1).unwrap();
         let bob = Player::new(&store, &profiles[1].1).unwrap();
-        assert_eq!(manual.profile.world.history.limit, 50);
+        assert_eq!(manual.history_limit(), 100);
         assert!(manual.profile.world.logging.enabled);
-        assert_eq!(bob.profile.world.history.limit, 25);
+        assert_eq!(bob.history_limit(), 100);
         assert!(!bob.profile.world.logging.enabled);
         drop((bob, manual));
-        manage(&store, "settings history a/bob inherit").unwrap();
-        manage(&store, "settings history a inherit").unwrap();
-        let inherited = Player::new(&store, &list(&store)[1].1).unwrap();
-        assert_eq!(inherited.profile.world.history.limit, 100);
-        drop(inherited);
+        for command in [
+            "settings history a limit=50",
+            "settings history a/bob inherit",
+            "settings history inherit",
+            "world edit a persist-history=true",
+            "settings history limit=0",
+        ] {
+            assert!(manage(&store, command).is_err());
+        }
+        assert_eq!(store.load_settings().unwrap().history.limit, 100);
         fs::remove_dir_all(store.paths.root).unwrap();
     }
 }

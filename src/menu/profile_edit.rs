@@ -144,7 +144,6 @@ mod tests {
             login: Default::default(),
             credential_key: Some("world/hero".into()),
             logging: None,
-            history: None,
         };
         let form = Form::for_profile(
             "character edit <world> <character> <field=value> ...",

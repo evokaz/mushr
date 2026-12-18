@@ -17,7 +17,7 @@ Choose **Add character** or type `/character add`, select a saved world, then en
 
 Press `e` in **List worlds** to edit the selected world or character, or use `/world edit` and `/character edit` to select entries through the command forms. Choose **Delete world** or **Delete character** to remove a profile. Edit forms show the current values. **Confirm** saves only your changes. Escape discards the draft and returns to the picker. Deletion starts with **Cancel** selected.
 
-In logging, history and protocol forms, use Left and Right to select a scope or type it and press Tab. The fields show the settings in effect for that scope. Switching scopes replaces the draft. Confirming unchanged values preserves inheritance.
+In logging and protocol forms, use Left and Right to select a scope or type it and press Tab. The fields show the settings in effect for that scope. Switching scopes replaces the draft. Confirming unchanged values preserves inheritance.
 
 ## World commands
 
@@ -63,10 +63,10 @@ For example, `/character edit Home Hero auto=true login=template` selects templa
 
 ## Settings
 
-Each settings form accepts a target of `*` for defaults, a world name or
+The logging form accepts a target of `*` for defaults, a world name or
 `world/character`. A character inherits its world settings and each new world
 inherits global defaults. Changes take effect on the next connection. The first
-override copies the inherited group of logging or history settings. Use
+override copies the inherited group of logging settings. Use
 `inherit` to return that group to its parent.
 
 ```text
@@ -75,11 +75,12 @@ settings logging * enabled=off
 settings logging ares enabled=on timestamps=on commands=off ansi=off
 settings logging ares/hero directory="My logs" filename="{world}-{character}" rotation=daily
 settings logging ares/hero inherit
-settings history ares limit=500 persist=on
-settings history ares/hero persist=off
+settings history limit=500 persist=on
 ```
 
-Logging and persistent history start disabled. The `connection` rotation
+History settings apply globally. Each connection keeps its own history of up to 10,000 commands by default. You can change the limit to any positive integer. Persistence is off by default.
+
+Logging starts disabled. The `connection` rotation
 creates a fresh log on each connection. The `daily` rotation appends to a
 dated file and rolls over at midnight UTC. Without a custom directory the
 client uses its own logs folder. Persistent history saves on session close.

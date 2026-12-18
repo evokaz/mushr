@@ -91,7 +91,7 @@ pub struct HistoryConfig {
 }
 
 fn default_history_limit() -> usize {
-    1_000
+    10_000
 }
 
 impl Default for HistoryConfig {
@@ -127,8 +127,6 @@ pub struct CharacterProfile {
     /// Character-level overrides. `None` inherits the world setting.
     #[serde(default)]
     pub logging: Option<LoggingConfig>,
-    #[serde(default)]
-    pub history: Option<HistoryConfig>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -154,10 +152,6 @@ pub struct WorldProfile {
     pub logging: LoggingConfig,
     #[serde(default = "default_true")]
     pub inherit_logging: bool,
-    #[serde(default)]
-    pub history: HistoryConfig,
-    #[serde(default = "default_true")]
-    pub inherit_history: bool,
 }
 
 fn default_true() -> bool {
@@ -199,8 +193,6 @@ impl WorldProfile {
             characters: Vec::new(),
             logging: LoggingConfig::default(),
             inherit_logging: true,
-            history: HistoryConfig::default(),
-            inherit_history: true,
         }
     }
 }
@@ -519,6 +511,17 @@ pub fn write_json_atomic<T: Serialize>(path: &Path, value: &T, private: bool) ->
 mod tests {
     use super::*;
 
+    #[test]
+    fn history_defaults_and_customization() {
+        let defaults: GlobalSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(defaults.history.limit, 10_000);
+        assert!(!defaults.history.persist);
+        let custom: GlobalSettings =
+            serde_json::from_str(r#"{"history":{"limit":123,"persist":true}}"#).unwrap();
+        assert_eq!(custom.history.limit, 123);
+        assert!(custom.history.persist);
+    }
+
     fn test_directory(label: &str) -> PathBuf {
         let path = std::env::temp_dir().join(format!(
             "mushr-config-test-{}-{}",
@@ -543,12 +546,20 @@ mod tests {
             auto_login: true,
             login: Default::default(),
             logging: None,
-            history: None,
         });
+        let mut legacy = serde_json::to_value(&world).unwrap();
+        legacy["inherit_history"] = serde_json::json!(false);
+        legacy["history"] = serde_json::json!({"limit": 25, "persist": true});
+        legacy["characters"][0]["history"] = serde_json::json!({"limit": 50});
+        assert_eq!(
+            serde_json::from_value::<WorldProfile>(legacy).unwrap(),
+            world
+        );
         store.save_worlds(&[world.clone()]).unwrap();
         assert_eq!(store.load_worlds().unwrap(), vec![world]);
         let text = fs::read_to_string(store.paths.worlds()).unwrap();
         assert!(text.contains("\"version\": 1"));
+        assert!(!text.contains("history"));
         assert!(!text.contains("secret"));
         let _ = fs::remove_dir_all(root);
     }

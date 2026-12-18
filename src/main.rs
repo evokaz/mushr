@@ -277,7 +277,7 @@ impl App {
             Some(&w.id),
             p.character.as_ref().map(|c| c.id.as_str()),
         )?;
-        let mut editor = InputBuffer::with_history_capacity(player.profile.world.history.limit);
+        let mut editor = InputBuffer::with_history_capacity(player.history_limit());
         for entry in player.history() {
             editor.history_mut().push(entry)
         }

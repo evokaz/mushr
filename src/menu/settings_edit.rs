@@ -6,9 +6,17 @@ pub(super) struct SettingsEdit {
 }
 
 impl Form {
-    pub(super) fn load_settings(&mut self, store: &ConfigStore) -> Result<()> {
+    pub(in crate::menu) fn load_settings(&mut self, store: &ConfigStore) -> Result<()> {
+        if self.template.starts_with("settings history ") {
+            let history = store.load_settings().map_err(|e| e.to_string())?.history;
+            let values = vec![history.limit.to_string(), if history.persist { "on" } else { "off" }.to_owned()];
+            for ((_, editor), value) in self.fields.iter_mut().zip(&values) {
+                editor.set_text(value);
+            }
+            self.settings = Some(SettingsEdit { original: values, inherited: false });
+            return Ok(());
+        }
         if !(self.template.starts_with("settings logging ")
-            || self.template.starts_with("settings history ")
             || self.template.starts_with("protocols "))
         {
             return Ok(());
@@ -45,10 +53,6 @@ impl Form {
             .and_then(|c| c.logging.as_ref())
             .or_else(|| world.filter(|w| !w.inherit_logging).map(|w| &w.logging))
             .unwrap_or(&global.logging);
-        let history = ch
-            .and_then(|c| c.history.as_ref())
-            .or_else(|| world.filter(|w| !w.inherit_history).map(|w| &w.history))
-            .unwrap_or(&global.history);
         let flag = |value: bool| if value { "on" } else { "off" };
         let values: Vec<String> = if self.template.starts_with("settings logging ") {
             let rotation = match logging.rotation {
@@ -66,13 +70,6 @@ impl Form {
                 flag(logging.preserve_ansi).into(),
                 String::new(),
             ]
-        } else if self.template.starts_with("settings history ") {
-            vec![
-                scope.clone(),
-                history.limit.to_string(),
-                flag(history.persist).into(),
-                String::new(),
-            ]
         } else {
             let (gmcp, mccp) = crate::network::features(store, &id)?;
             vec![scope.clone(), flag(gmcp).into(), flag(mccp).into()]
@@ -87,11 +84,6 @@ impl Form {
             ch.map_or_else(
                 || world.is_some_and(|w| w.inherit_logging),
                 |c| c.logging.is_none(),
-            )
-        } else if self.template.starts_with("settings history ") {
-            ch.map_or_else(
-                || world.is_some_and(|w| w.inherit_history),
-                |c| c.history.is_none(),
             )
         } else {
             false
@@ -114,6 +106,12 @@ impl Form {
         }
         if values.iter().zip(original).all(|(v, o)| *v == o) {
             return Ok(String::new());
+        }
+        if self.template.starts_with("settings history ") {
+            if values.len() != 2 || values.iter().any(|v| v.is_empty()) {
+                return Err("Limit and persist are required".into());
+            }
+            return Ok(format!("settings history limit={} persist={}", values[0], values[1]));
         }
         if self.template.starts_with("protocols ") {
             return fields::command(self.template, values);
@@ -154,7 +152,7 @@ mod tests {
     use mushr::config::ConfigPaths;
 
     #[test]
-    fn inherited_settings_are_displayed_and_only_changes_are_saved() {
+    fn history_settings_are_global() {
         let root = std::env::temp_dir().join(format!("mushr-settings-edit-{}", std::process::id()));
         let store = ConfigStore::new(ConfigPaths::new(&root));
         profiles::manage(&store, "world add Town localhost 4201").unwrap();
@@ -168,22 +166,19 @@ mod tests {
             .unwrap()
             .1;
         let mut form = Form::new(template);
-        form.fields[0].1.set_text("Town");
         form.load_settings(&store).unwrap();
-        assert_eq!(form.fields[1].1.text(), "321");
-        assert_eq!(form.fields[2].1.text(), "on");
+        assert_eq!(form.fields[0].1.text(), "321");
+        assert_eq!(form.fields[1].1.text(), "on");
         assert_eq!(
-            form.settings_command(&["Town", "321", "on", ""]).unwrap(),
+            form.settings_command(&["321", "on"]).unwrap(),
             ""
         );
-        let cmd = form.settings_command(&["Town", "456", "on", ""]).unwrap();
+        let cmd = form.settings_command(&["456", "on"]).unwrap();
         assert!(cmd.contains("limit=456"));
-        assert!(!cmd.contains("persist="));
         profiles::manage(&store, &cmd).unwrap();
-        let worlds = store.load_worlds().unwrap();
-        assert!(!worlds[0].inherit_history);
-        assert_eq!(worlds[0].history.limit, 456);
-        assert!(worlds[0].history.persist);
+        let settings = store.load_settings().unwrap();
+        assert_eq!(settings.history.limit, 456);
+        assert!(settings.history.persist);
         std::fs::remove_dir_all(root).unwrap();
     }
 }

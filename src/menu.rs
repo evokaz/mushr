@@ -384,7 +384,10 @@ impl App {
                         run
                     });
                 }
-                let fields = form::Form::for_app(cmd, self);
+                let mut fields = form::Form::for_app(cmd, self);
+                if cmd.starts_with("settings history ") {
+                    fields.load_settings(&self.store)?;
+                }
                 self.overlay(label, vec![]);
                 self.overlay.as_mut().unwrap().fields = Some(fields);
             }
@@ -1861,27 +1864,22 @@ mod tests {
     }
 
     #[test]
-    fn changing_scope_refreshes_values_without_reverting_edits_on_tab() {
+    fn history_settings_edit_global_values() {
         let (mut app, _rx, root) = test_app();
         for cmd in [
             "/world add Town localhost 4201",
-            "/settings history * limit=123",
-            "/settings history Town limit=456",
+            "/settings history limit=123",
             "/settings history",
         ] {
             submit(&mut app, cmd).unwrap();
         }
-        app.key(action("right")).unwrap();
         assert!(app.frame().0.join("").contains("123"));
-        app.key(action("right")).unwrap();
-        assert!(app.frame().0.join("").contains("456"));
-        app.key(action("tab")).unwrap();
+        app.key(action("end")).unwrap();
         app.key(Key::Text('7')).unwrap();
-        for key in ["up", "down", "down", "down", "down", "enter"] {
-            app.key(action(key)).unwrap();
+        for _ in 0..3 {
+            app.key(action("enter")).unwrap();
         }
-        assert_eq!(app.store.load_worlds().unwrap()[0].history.limit, 4567);
-        assert_eq!(app.store.load_settings().unwrap().history.limit, 123);
+        assert_eq!(app.store.load_settings().unwrap().history.limit, 1237);
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -2153,7 +2151,8 @@ mod tests {
         }
         app.key(action("enter")).unwrap();
         for c in [
-            "world edit local logging=true commands=true persist=true",
+            "world edit local logging=true commands=true",
+            "settings history persist=on",
             "character add local Alice Alice auto=true",
             "character password local alice mock_secret",
         ] {

@@ -241,7 +241,6 @@ mod tests {
             auto_login: true,
             login: Default::default(),
             logging: None,
-            history: None,
         });
         assert!(matches!(
             catalog.add(invalid),

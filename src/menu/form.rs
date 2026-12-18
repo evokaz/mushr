@@ -84,6 +84,12 @@ impl Form {
         panes: Option<&Panes>,
         controls: &Controls,
     ) -> Result<()> {
+        if self.template.starts_with("settings history ") {
+            if self.settings.is_none() {
+                self.load_settings(store)?;
+            }
+            return Ok(());
+        }
         if self.fields.len() < 2 || self.profile.is_some() || self.character_world.is_some() {
             return Ok(());
         }
@@ -92,7 +98,6 @@ impl Form {
             return Ok(());
         }
         if self.template.starts_with("settings logging ")
-            || self.template.starts_with("settings history ")
             || self.template.starts_with("protocols ")
         {
             if target.is_empty() {

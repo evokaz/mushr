@@ -96,10 +96,7 @@ impl Panes {
             .map_err(|error| format!("invalid trigger configuration: {error}"))?;
         let layout = load_layout(store, world, character)?;
         let active = layout.pane_ids().next().unwrap_or("main").to_owned();
-        let history_limit = world
-            .and_then(|id| store.load_worlds().ok()?.into_iter().find(|p| p.id == id))
-            .map(|p| p.history.limit)
-            .unwrap_or(1_000);
+        let history_limit = store.load_settings().map_err(|e| e.to_string())?.history.limit;
         let metadata = load_metadata(store, world, character)?;
         let scrollback_limit = metadata
             .scrollback_limit

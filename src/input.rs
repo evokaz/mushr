@@ -348,7 +348,7 @@ fn grapheme_boundaries(text: &str) -> Vec<usize> {
 }
 
 fn default_history_capacity() -> usize {
-    1000
+    crate::config::HistoryConfig::default().limit
 }
 
 #[cfg(test)]
