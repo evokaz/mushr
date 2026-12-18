@@ -35,6 +35,10 @@ enum Command {
     Resize(u16, u16),
     Close,
 }
+enum OpenMode {
+    Connect,
+    Restore { disconnected: bool },
+}
 struct Session {
     id: usize,
     target: SessionTarget,
@@ -356,7 +360,7 @@ impl App {
                 character: None,
             },
             target,
-            false,
+            OpenMode::Connect,
         )?;
         self.save_open_sessions()
     }
@@ -365,7 +369,7 @@ impl App {
             world_id: p.world.id.clone(),
             character_id: p.character.as_ref().map(|c| c.id.clone()),
         };
-        self.open_target(p, target, false)?;
+        self.open_target(p, target, OpenMode::Connect)?;
         self.save_open_sessions()
     }
 
@@ -422,7 +426,13 @@ impl App {
                 _ => Ok(None),
             };
             let result = match profile {
-                Ok(Some(p)) => self.open_target(p, entry.target, entry.disconnected),
+                Ok(Some(p)) => self.open_target(
+                    p,
+                    entry.target,
+                    OpenMode::Restore {
+                        disconnected: entry.disconnected,
+                    },
+                ),
                 Ok(None) => {
                     errors.push("World or character unavailable".into());
                     continue;
@@ -455,9 +465,22 @@ impl App {
         }
     }
 
-    fn open_target(&mut self, p: Profile, target: SessionTarget, disconnected: bool) -> Result<()> {
+    fn open_target(&mut self, p: Profile, target: SessionTarget, mode: OpenMode) -> Result<()> {
+        let (disconnected, connect) = match mode {
+            OpenMode::Connect => (false, true),
+            OpenMode::Restore { disconnected } => (
+                disconnected,
+                !disconnected
+                    && matches!(&target, SessionTarget::World { .. })
+                    && p.world.auto_connect,
+            ),
+        };
         let w = &p.world;
-        let player = Player::new(&self.store, &p)?;
+        let player = if connect {
+            Player::new(&self.store, &p)?
+        } else {
+            Player::offline(&self.store, &p)?
+        };
         let panes = Panes::new(
             &self.store,
             Some(&w.id),
@@ -467,17 +490,17 @@ impl App {
         for entry in player.history() {
             editor.history_mut().push(entry)
         }
-        let features = network::features(&self.store, &w.id)?;
-        let world = w.clone();
         let (tx, rx) = mpsc::sync_channel(128);
         let id = self.next_id;
-        self.next_id += 1;
-        let events = self.tx.clone();
-        let (width, height) = self.output_size();
-        let _ = tx.try_send(Command::Resize(width, height));
-        if !disconnected {
+        if connect {
+            let features = network::features(&self.store, &w.id)?;
+            let world = w.clone();
+            let events = self.tx.clone();
+            let (width, height) = self.output_size();
+            let _ = tx.try_send(Command::Resize(width, height));
             thread::spawn(move || network::network(id, world, features, events, rx));
         }
+        self.next_id += 1;
         self.active = self.sessions.len();
         self.sessions.push(Session {
             id,
@@ -495,10 +518,10 @@ impl App {
             hidden: false,
             secret: String::new(),
             unread: false,
-            info: if disconnected {
-                "Disconnected"
-            } else {
+            info: if connect {
                 "Connecting…"
+            } else {
+                "Disconnected"
             }
             .into(),
             room: String::new(),

@@ -152,6 +152,8 @@ pub struct WorldProfile {
     #[serde(default)]
     pub security: Security,
     #[serde(default)]
+    pub auto_connect: bool,
+    #[serde(default)]
     pub login_mode: LoginMode,
     /// A template such as `connect {name} {password}` for MUSH/MUX worlds.
     #[serde(default)]
@@ -205,6 +207,7 @@ impl WorldProfile {
             host: host.into(),
             port,
             security: Security::Plain,
+            auto_connect: false,
             login_mode: LoginMode::Manual,
             connect_template: None,
             username_prompt: default_username_prompt(),
@@ -670,6 +673,7 @@ mod tests {
             logging: None,
         });
         let mut legacy = serde_json::to_value(&world).unwrap();
+        legacy.as_object_mut().unwrap().remove("auto_connect");
         legacy["inherit_history"] = serde_json::json!(false);
         legacy["history"] = serde_json::json!({"limit": 25, "persist": true});
         legacy["characters"][0]["history"] = serde_json::json!({"limit": 50});

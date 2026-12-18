@@ -892,7 +892,7 @@ impl App {
         let session = self.current()?;
         let profile = session.profile.clone();
         let target = session.target.clone();
-        self.open_target(profile, target, false)?;
+        self.open_target(profile, target, OpenMode::Connect)?;
         let replacement = self.sessions.pop().unwrap();
         let old = std::mem::replace(&mut self.sessions[index], replacement);
         let _ = old.tx.try_send(Command::Close);
@@ -2953,7 +2953,7 @@ mod tests {
             assert!(app.frame().0.join("").contains(&format!("‹ {value} ›")));
         }
         app.key(action("enter")).unwrap();
-        for _ in 0..4 {
+        for _ in 0..5 {
             app.key(action("enter")).unwrap();
         }
         assert!(profiles::list(&app.store).is_empty());
@@ -2984,6 +2984,7 @@ mod tests {
         }
         app.key(action("right")).unwrap();
         app.key(action("enter")).unwrap();
+        app.key(action("enter")).unwrap(); // Auto connect remains off.
         for _ in 0..3 {
             app.key(action("right")).unwrap();
         }
@@ -3154,6 +3155,7 @@ mod tests {
             app.key(Key::Paste(value.into())).unwrap();
             app.key(action("tab")).unwrap();
         }
+        app.key(action("tab")).unwrap(); // Leave Auto connect off.
         for _ in 0..3 {
             app.key(action("right")).unwrap();
         }

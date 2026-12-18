@@ -54,7 +54,7 @@ fn fill(app: &mut App, values: &[&str]) {
         }
         app.key(action("tab")).unwrap();
     }
-    for _ in values.len()..8 {
+    for _ in values.len()..9 {
         app.key(action("tab")).unwrap();
     }
     app.key(action("enter")).unwrap();

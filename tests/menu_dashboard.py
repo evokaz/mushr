@@ -1,7 +1,9 @@
 """Unix PTY regression test for the F2 dashboard. Run after cargo build."""
 
 import fcntl
+import json
 import os
+from pathlib import Path
 import pty
 import re
 import select
@@ -65,19 +67,22 @@ with tempfile.TemporaryDirectory() as home:
         key(b"\x1bOQ")  # Open dashboard at Worlds
         time.sleep(0.15)
         key(b"\x1b[C\x1b[B\x1b[B\r")  # Add world
-        wait_for(b"Add world", b"Host", b"Port")
-        key(b"Menu Town\tmenu.example\t4201\t\x1b[C\t\t\t\t\t\r")
+        wait_for(b"Add world", b"Host", b"Port", b"Auto connect")
+        key(b"Menu Town\tmenu.example\t4201\t\x1b[C\t\x1b[C\t\t\t\t\t\r")
         wait_for(b"world added: menu-town")
+        worlds, = Path(home).rglob("worlds.json")
+        assert json.loads(worlds.read_text())["data"][0]["auto_connect"] is True
         time.sleep(0.15)
         # Return to List worlds and edit the selected tree entry.
         key(b"\x1b[A\r")
         wait_for(b"Menu Town", b"List worlds")
         key(b"e")
-        wait_for(b"menu.example", b"4201", b"Logging")
-        key(b" II" + b"\t" * 8 + b"\x1b[C")
+        wait_for(b"menu.example", b"4201", b"Auto connect", b"Logging")
+        key(b" II" + b"\t" * 4 + b"\x1b[D" + b"\t" * 5 + b"\x1b[C")
         wait_for(b"Directory", b"Filename")
         key(b"\t" * 7 + b"\r")
         wait_for(b"world updated: menu-town")
+        assert not json.loads(worlds.read_text())["data"][0].get("auto_connect", False)
         time.sleep(0.15)
         key(b"\r")  # Reopen List worlds
         wait_for(b"List worlds", b"Menu Town II")

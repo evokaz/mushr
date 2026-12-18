@@ -15,6 +15,7 @@ fn spec(cmd: &str) -> Option<(&'static str, Vec<Spec>)> {
                 positional("Host"),
                 positional("Port"),
                 optional("Security (plain or tls)?"),
+                keyed("Auto connect (on or off)?", "auto-connect"),
                 keyed("Login (manual, template or prompts)?", "login"),
                 keyed("Template?", "template"),
                 keyed("Username prompt?", "username-prompt"),
@@ -29,6 +30,7 @@ fn spec(cmd: &str) -> Option<(&'static str, Vec<Spec>)> {
                 keyed("Host?", "host"),
                 keyed("Port?", "port"),
                 keyed("Security (plain or tls)?", "security"),
+                keyed("Auto connect (on or off)?", "auto-connect"),
                 keyed("Login (manual, template or prompts)?", "login"),
                 keyed("Template?", "template"),
                 keyed("Username prompt?", "username-prompt"),
@@ -143,6 +145,7 @@ pub(super) fn choices(template: &str, label: &str) -> Option<&'static [&'static 
     Some(match label {
         "Login method?" => &["inherit", "template", "prompts", "manual"],
         "Security (plain or tls)?" => &["plain", "tls"],
+        "Auto connect (on or off)?" => &["off", "on"],
         "Login (manual, template or prompts)?" if template.starts_with("world add ") => {
             &["", "manual", "template", "prompts"]
         }
@@ -378,14 +381,14 @@ mod tests {
         let cmd = "world add <name> <host> <port> [plain|tls]";
         let result = command(
             cmd,
-            &["My World", "example.org", "4201", "tls", "", "", "", ""],
+            &["My World", "example.org", "4201", "tls", "", "", "", "", ""],
         )
         .unwrap();
         assert_eq!(
             parse_command(&result).unwrap(),
             ["world", "add", "My World", "example.org", "4201", "tls"]
         );
-        assert!(command(cmd, &["", "host", "4201", "", "", "", "", ""]).is_err());
+        assert!(command(cmd, &["", "host", "4201", "", "", "", "", "", ""]).is_err());
     }
 
     #[test]
@@ -397,6 +400,7 @@ mod tests {
                 "Town",
                 "example.org",
                 "4201",
+                "",
                 "",
                 "prompts",
                 "",
@@ -421,7 +425,7 @@ mod tests {
         assert!(
             command(
                 cmd,
-                &["Town", "example.org", "4201", "invalid", "", "", "", ""]
+                &["Town", "example.org", "4201", "invalid", "", "", "", "", ""]
             )
             .is_err()
         );

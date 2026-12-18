@@ -4,6 +4,8 @@ Build with cargo build before running python3 tests/open_sessions.py.
 """
 import contextlib
 import fcntl
+import json
+from pathlib import Path
 import os
 import pty
 import select
@@ -56,6 +58,20 @@ class Client:
         os.close(self.slave)
 
 
+def wait_for_world_setting(home, world_id, enabled):
+    deadline = time.monotonic() + 6
+    while time.monotonic() < deadline:
+        for path in Path(home).rglob("worlds.json"):
+            try:
+                worlds = json.loads(path.read_text())["data"]
+                if any(w["id"] == world_id and w.get("auto_connect", False) == enabled for w in worlds):
+                    return
+            except (OSError, ValueError, KeyError):
+                pass
+        time.sleep(.05)
+    raise AssertionError(f"World {world_id} did not save auto_connect={enabled}")
+
+
 @contextlib.contextmanager
 def client(home, address=None):
     instance = Client(home, address)
@@ -77,36 +93,42 @@ with tempfile.TemporaryDirectory() as home, listener() as first, listener() as s
     with client(home) as app:
         app.wait_for(b"Menu")
         app.send(b"\x1b")
-        app.command(f"/world add First 127.0.0.1 {first.getsockname()[1]} plain")
+        app.command(f"/world add First 127.0.0.1 {first.getsockname()[1]} plain auto-connect=on")
         app.wait_for(b"world added: first")
         app.command(f"/world add Second 127.0.0.1 {second.getsockname()[1]} plain")
         app.wait_for(b"world added: second")
+        app.command("/world edit first auto-connect=off")
+        wait_for_world_setting(home, "first", False)
+        app.command("/world edit first auto-connect=on")
+        wait_for_world_setting(home, "first", True)
         app.command("/connect first")
         with first.accept()[0] as first_session:
+            first_session.sendall(b"First ready\r\n")
+            app.wait_for(b"First ready")
             app.command("/connect second")
             with second.accept()[0] as second_session:
                 second_session.sendall(b"Second ready\r\n")
                 app.wait_for(b"Second ready")
-                app.command("/switch 1")
-                app.command("first focus")
-                first_session.settimeout(6)
-                assert first_session.recv(256) == b"first focus\r\n"
                 app.quit()
     with client(home) as app:
-        with first.accept()[0] as first_session, second.accept()[0] as second_session:
-            first_session.sendall(b"Restored first\r\n")
-            app.wait_for(b"Restored first")
-            app.command("restored focus")
-            first_session.settimeout(6)
-            assert first_session.recv(256) == b"restored focus\r\n"
-            app.command("/switch 2")
-            app.command("/close")
-            app.quit()
-    with client(home) as app:
         with first.accept()[0] as first_session:
-            first_session.sendall(b"Only first restored\r\n")
-            app.wait_for(b"Only first restored")
+            app.wait_for(b"Disconnected")
             assert not select.select([second], [], [], .3)[0]
+            app.command("/reconnect")
+            with second.accept()[0] as second_session:
+                second_session.sendall(b"Second manually connected\r\n")
+                app.wait_for(b"Second manually connected")
+                app.command("/switch 1")
+                app.command("/disconnect")
+                app.quit()
+    with client(home) as app:
+        app.wait_for(b"Disconnected")
+        assert not select.select([first, second], [], [], .5)[0]
+        app.command("/reconnect")
+        with first.accept()[0] as first_session:
+            first_session.sendall(b"First manually reconnected\r\n")
+            app.wait_for(b"First manually reconnected")
+            app.command("/close")
             app.quit()
 
 with tempfile.TemporaryDirectory() as home, listener() as quick:
@@ -115,12 +137,6 @@ with tempfile.TemporaryDirectory() as home, listener() as quick:
         with quick.accept()[0] as session:
             session.sendall(b"Quick ready\r\n")
             app.wait_for(b"Quick ready")
-            app.quit()
-    with client(home) as app:
-        with quick.accept()[0] as session:
-            session.sendall(b"Quick restored\r\n")
-            app.wait_for(b"Quick restored")
-            app.command("/disconnect")
             app.quit()
     with client(home) as app:
         app.wait_for(b"Disconnected")

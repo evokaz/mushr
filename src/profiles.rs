@@ -614,6 +614,7 @@ fn apply_world_fields(mut world: WorldProfile, fields: &[String]) -> Result<Worl
             "host" => world.host = value.to_owned(),
             "port" => world.port = parse_port(value)?,
             "security" => world.security = parse_security(value)?,
+            "auto-connect" => world.auto_connect = parse_bool(value)?,
             "login" => world.login_mode = parse_login_mode(value)?,
             "template" => world.connect_template = (!value.is_empty()).then(|| value.to_owned()),
             "username-prompt" => world.username_prompt = value.to_owned(),
@@ -747,6 +748,15 @@ impl Player {
     }
 
     pub fn new(store: &ConfigStore, profile: &Profile) -> Result<Self, String> {
+        Self::prepare(store, profile, true)
+    }
+
+    /// Restore history and redaction without starting a transcript or requiring a login.
+    pub fn offline(store: &ConfigStore, profile: &Profile) -> Result<Self, String> {
+        Self::prepare(store, profile, false)
+    }
+
+    fn prepare(store: &ConfigStore, profile: &Profile, connecting: bool) -> Result<Self, String> {
         let global = store.load_settings().map_err(|error| error.to_string())?;
         let character = profile.character.as_ref();
         let effective_logging = character
@@ -772,7 +782,7 @@ impl Player {
         let credential = credential_key.and_then(|key| credentials.credentials.get(key));
         let password = credential.map(|c| c.password.clone()).unwrap_or_default();
         let world = &profile.world;
-        let mut config = if let Some(c) = character.filter(|c| c.auto_login) {
+        let mut config = if let Some(c) = character.filter(|c| connecting && c.auto_login) {
             let mode = profile.login_mode();
             if !matches!(mode, SavedLoginMode::Manual) && credential.is_none() {
                 return Err(
@@ -820,7 +830,7 @@ impl Player {
         };
         history.retain(|entry| password.is_empty() || !entry.contains(&password));
         history.drain(..history.len().saturating_sub(effective_history.limit.max(1)));
-        let logger = if effective_profile.world.logging.enabled {
+        let logger = if connecting && effective_profile.world.logging.enabled {
             let options = LogOptions::for_connection(
                 &store.paths.logs_directory(),
                 &effective_profile.world.id,
@@ -1084,6 +1094,23 @@ mod tests {
     }
 
     #[test]
+    fn world_auto_connect_is_opt_in_and_editable() {
+        let store = store("world-auto-connect");
+        manage(&store, "world add Home localhost 4201").unwrap();
+        manage(&store, "world add Away localhost 4202 auto-connect=on").unwrap();
+        let worlds = store.load_worlds().unwrap();
+        assert!(!worlds.iter().find(|w| w.id == "home").unwrap().auto_connect);
+        assert!(worlds.iter().find(|w| w.id == "away").unwrap().auto_connect);
+        manage(&store, "world edit Home auto-connect=true").unwrap();
+        manage(&store, "world edit Away auto-connect=off").unwrap();
+        assert!(manage(&store, "world edit Home auto-connect=maybe").is_err());
+        let worlds = store.load_worlds().unwrap();
+        assert!(worlds.iter().find(|w| w.id == "home").unwrap().auto_connect);
+        assert!(!worlds.iter().find(|w| w.id == "away").unwrap().auto_connect);
+        let _ = fs::remove_dir_all(store.paths.root);
+    }
+
+    #[test]
     fn world_add_accepts_optional_edit_fields() {
         let store = store("world-add-fields");
         manage(&store, r#"world add "My World" example.org 4201 tls login=prompts "username-prompt=Name please" password-prompt=Secret"#).unwrap();
@@ -1178,6 +1205,23 @@ mod tests {
         player.discard_history();
         drop(player);
         assert!(!path.exists());
+        let _ = fs::remove_dir_all(store.paths.root);
+    }
+
+    #[test]
+    fn offline_tab_defers_login_and_logging() {
+        let store = store("offline");
+        manage(&store, "world add Home localhost 4201 login=prompts").unwrap();
+        manage(&store, "world edit Home logging=on").unwrap();
+        manage(&store, "character add Home Hero Alice auto=on").unwrap();
+        let (_, profile) = list(&store)
+            .into_iter()
+            .find(|(_, p)| p.character.is_some())
+            .unwrap();
+        let player = Player::offline(&store, &profile).unwrap();
+        assert!(player.logger.is_none());
+        assert!(Player::new(&store, &profile).is_err());
+        drop(player);
         let _ = fs::remove_dir_all(store.paths.root);
     }
 

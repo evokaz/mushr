@@ -115,6 +115,7 @@ impl Form {
                     world.host.clone(),
                     world.port.to_string(),
                     security.into(),
+                    if world.auto_connect { "on" } else { "off" }.into(),
                     login(&world.login_mode).into(),
                     world.connect_template.clone().unwrap_or_default(),
                     world.username_prompt.clone(),
@@ -153,6 +154,23 @@ impl Form {
 mod tests {
     use super::*;
     use mushr::automation::parse_command;
+
+    #[test]
+    fn world_auto_connect_is_visible_and_editable() {
+        let world = WorldProfile::new("home", "Home", "localhost", 4201);
+        let form = Form::for_profile("world edit <world> <field=value> ...", &world, None);
+        assert_eq!(form.fields[4].0, "Auto connect (on or off)?");
+        assert_eq!(form.fields[4].1.text(), "off");
+        let mut values: Vec<String> = form
+            .fields
+            .iter()
+            .map(|(_, e)| e.text().to_owned())
+            .collect();
+        values[4] = "on".into();
+        let refs: Vec<&str> = values.iter().map(String::as_str).collect();
+        let command = form.profile.as_ref().unwrap().command(&refs).unwrap();
+        assert!(command.contains("auto-connect=on"));
+    }
 
     #[test]
     fn character_logging_override_and_inheritance() {

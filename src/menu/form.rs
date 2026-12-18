@@ -93,7 +93,7 @@ impl Form {
         form
     }
     pub(super) fn new(template: &'static str) -> Self {
-        Self {
+        let mut form = Self {
             password_view: PasswordView::Hidden,
             template,
             fields: fields::labels(template)
@@ -109,7 +109,11 @@ impl Form {
             loaded_target: None,
             alias_original: None,
             trigger_picker: None,
+        };
+        if template.starts_with("world add ") {
+            form.fields[4].1.set_text("off");
         }
+        form
     }
 
     pub(super) fn for_character_add(template: &'static str, world: &WorldProfile) -> Self {

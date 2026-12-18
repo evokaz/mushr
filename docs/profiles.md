@@ -17,7 +17,11 @@ Choose **Add character** or type `/character add`, select a saved world, then en
 
 Start mushr without a server address to reopen the tabs you left open when you quit. Mushr restores their order and the active tab, including Quick connect tabs. Giving a server address on the command line opens just that address.
 
-Restored connections use the current world and character settings, so **automatic login can send saved credentials at startup**. Mushr skips profiles that no longer exist. Use `/disconnect` to keep a tab offline until you use `/reconnect`, or `/close` to remove it. If a server was unreachable, mushr tries again on the next launch.
+**Tabs reopen offline by default**, including worlds saved before this option was added. Type `/reconnect` to connect the active tab. Quick connect tabs always reopen offline.
+
+To connect a saved world when its tabs reopen, set **Auto connect** to **on** in **Add world** or **Edit world**. You can also use `/world edit Home auto-connect=on`. The setting applies to every character on that world. **Auto login** separately controls whether a character sends credentials once connected. With both options enabled, mushr can send saved credentials at startup.
+
+Use `/disconnect` to keep a particular tab offline until you use `/reconnect`, even with Auto connect enabled. Use `/close` to remove the tab. Mushr skips deleted profiles and only restores tabs you left open.
 
 The local `open-sessions.json` file records profile IDs or Quick connect addresses, connection preferences and the active tab. It excludes passwords, unsent input and scrollback.
 
@@ -31,8 +35,9 @@ In the protocol form, use Left and Right to select a world or type its name and 
 
 ```text
 world list
-world add <name> <host> <port> [plain|tls] [login=<manual|template|prompts>] [template=<text>] [username-prompt=<text>] [password-prompt=<text>]
+world add <name> <host> <port> [plain|tls] [auto-connect=on|off] [login=<manual|template|prompts>] [template=<text>] [username-prompt=<text>] [password-prompt=<text>]
 world edit <world> name=<name> host=<host> port=<port> security=<plain|tls>
+world edit <world> auto-connect=on|off
 world edit <world> login=<manual|template|prompts>
 world edit <world> template="connect {name} {password}"
 world edit <world> username-prompt=<text> password-prompt=<text>
