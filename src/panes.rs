@@ -14,6 +14,8 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use std::{cell::Cell as MutCell, collections::BTreeMap, collections::BTreeSet, fs, path::PathBuf};
+#[path = "selection.rs"]
+mod selection;
 #[path = "pane_view.rs"]
 mod view;
 
@@ -73,6 +75,7 @@ pub struct Panes {
     timestamps: bool,
     history_views: BTreeSet<String>,
     drag: Option<view::Drag>,
+    copy: std::cell::RefCell<view::CopyState>,
     scope: String,
     scrollback_limit: usize,
     last_width: MutCell<usize>,
@@ -121,6 +124,7 @@ impl Panes {
             timestamps: metadata.timestamps,
             history_views: metadata.history_views,
             drag: None,
+            copy: Default::default(),
             scope: if character.is_some() {
                 "character"
             } else if world.is_some() {

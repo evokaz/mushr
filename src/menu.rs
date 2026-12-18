@@ -871,6 +871,11 @@ impl App {
                 .into()
             }
             "nextpane" => self.current()?.panes.next(),
+            "copy-mode" => {
+                if self.current().is_ok_and(|s| s.panes.start_copy()) {
+                    self.notice.clear();
+                }
+            }
             "split" => self.current()?.panes.split_history(),
             "pageup" | "pagedown" | "live" => {
                 let d = i32::from(self.output_size().1.saturating_sub(2).max(1));
@@ -913,6 +918,45 @@ impl App {
             },
             other => other,
         };
+        // Selection owns keyboard input until it is copied or cancelled.
+        // Mouse events continue through the normal pane hit testing below.
+        if self.overlay.is_none()
+            && self
+                .sessions
+                .get(self.active)
+                .is_some_and(|s| s.panes.copying())
+            && !matches!(key, Key::Mouse(..))
+        {
+            let motion = match &key {
+                Key::Text(c) => c.to_string(),
+                Key::Action(a) => a.clone(),
+                _ => String::new(),
+            };
+            if matches!(motion.as_str(), "esc" | "q") {
+                self.current()?.panes.cancel_copy();
+                self.notice.clear();
+            } else if matches!(motion.as_str(), "y" | "enter") {
+                if !self.current()?.panes.selecting() {
+                    self.notice = "Press v or V to select text first".into();
+                    return Ok(());
+                }
+                let selected = self.current()?.panes.take_copy();
+                use mushr::clipboard::CopyResult;
+                if selected.trim().is_empty() {
+                    self.notice = "No text selected".into();
+                    return Ok(());
+                }
+                self.notice = match mushr::clipboard::copy(&selected) {
+                    Ok(CopyResult::Copied) => "Copied to clipboard".into(),
+                    Ok(CopyResult::SentToTerminal) => "Sent clipboard request to terminal".into(),
+                    Err(error) => format!("Copy failed: {error}"),
+                };
+            } else {
+                self.notice.clear();
+                self.current()?.panes.copy_motion(&motion);
+            }
+            return Ok(());
+        }
         // Escape closes menus immediately. In the command editor, two quick
         // presses clear the current draft while a single press leaves it intact.
         if self.overlay.is_none() && matches!(&key, Key::Action(a) if a == "esc") {
@@ -948,6 +992,17 @@ impl App {
                 }
                 _ => self.finish_input_divider_drag()?,
             }
+        }
+        if self.overlay.is_none()
+            && self
+                .sessions
+                .get(self.active)
+                .is_some_and(|s| s.panes.copy_dragging())
+            && let Key::Mouse(x, y, b, r) = &key
+            && (*r || matches!(*b, 32 | 64 | 65))
+        {
+            self.current()?.panes.mouse(*x, y.saturating_sub(1), *b, *r);
+            return Ok(());
         }
         if self.overlay.is_none()
             && self.size.0 >= 12
@@ -1207,7 +1262,10 @@ impl App {
                 } else if (y > 0 && y <= self.output_size().1 as usize || r)
                     && let Ok(s) = self.current()
                 {
-                    s.panes.mouse(x, y.saturating_sub(1), b, r)
+                    s.panes.mouse(x, y.saturating_sub(1), b, r);
+                    if b == 0 && !r {
+                        self.notice.clear();
+                    }
                 }
             }
             k => edit(self.editor(), k),
@@ -1840,6 +1898,21 @@ impl App {
         if !self.notice.is_empty() {
             status = self.notice.clone()
         }
+        if self.overlay.is_none()
+            && self
+                .sessions
+                .get(self.active)
+                .is_some_and(|s| s.panes.copying())
+        {
+            cursor = None;
+            status = if !self.notice.is_empty() {
+                format!(" COPY  {} • Esc cancel ", self.notice)
+            } else if self.sessions[self.active].panes.selecting() {
+                " COPY  hjkl move • PgUp/PgDn scroll • y/Enter copy • Esc cancel ".into()
+            } else {
+                " COPY  hjkl move • PgUp/PgDn scroll • v/V select • Esc cancel ".into()
+            };
+        }
         let status_row = if fullscreen {
             h - 2
         } else {
@@ -2053,6 +2126,79 @@ mod tests {
     fn submit(app: &mut App, line: &str) -> Result<()> {
         app.editor().set_text(line);
         app.key(action("enter"))
+    }
+
+    #[test]
+    fn copy_keys_leave_the_command_draft_alone() {
+        let (mut app, _rx, root) = test_app();
+        let profile = Profile {
+            world: WorldProfile::new("local", "Local", "localhost", 1234),
+            character: None,
+        };
+        let (tx, _) = mpsc::sync_channel(1);
+        app.sessions.push(Session {
+            id: 1,
+            player: Player::new(&app.store, &profile).unwrap(),
+            profile,
+            panes: Panes::new(&app.store, None, None).unwrap(),
+            editor: InputBuffer::default(),
+            parser: Parser::default(),
+            prompt_seen: String::new(),
+            tx,
+            connected: false,
+            echo: false,
+            hidden: false,
+            secret: String::new(),
+            unread: false,
+            info: String::new(),
+            room: String::new(),
+            vitals: String::new(),
+        });
+        app.editor().set_text("unfinished");
+        app.sessions[0].parser.feed(b"hello world");
+        app.frame();
+        app.key(action("copy-mode")).unwrap();
+        assert!(app.sessions[0].panes.copying());
+        assert!(!app.sessions[0].panes.selecting());
+        app.key(Key::Text('y')).unwrap();
+        assert!(app.sessions[0].panes.copying());
+        assert!(app.notice.contains("select"));
+        app.key(action("enter")).unwrap();
+        assert!(app.sessions[0].panes.copying());
+        app.key(action("pageup")).unwrap();
+        assert_eq!(app.editor().text(), "unfinished");
+        app.key(action("esc")).unwrap();
+        app.event(Event::Input(b"\x07wv$".to_vec()));
+        let (rows, cursor) = app.frame();
+        assert!(rows.iter().any(|r| r.contains("COPY")));
+        assert!(cursor.is_none());
+        assert_eq!(app.sessions[0].panes.take_copy(), "world");
+        app.event(Event::Input(b"\x07Vq".to_vec()));
+        assert!(!app.sessions[0].panes.copying());
+        let (rows, _) = app.frame();
+        let y = rows
+            .iter()
+            .position(|row| row.contains("hello world"))
+            .unwrap();
+        app.key(Key::Mouse(1, y, 0, false)).unwrap();
+        assert!(app.sessions[0].panes.copy_dragging());
+        // A release over the input area still finishes the pane selection.
+        app.key(Key::Mouse(5, app.size.1 as usize - 1, 0, true))
+            .unwrap();
+        assert!(!app.sessions[0].panes.copy_dragging());
+        assert!(app.sessions[0].panes.selecting());
+        app.key(action("esc")).unwrap();
+        assert_eq!(app.editor().text(), "unfinished");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn copy_mode_without_a_session_preserves_the_editor() {
+        let (mut app, _rx, root) = test_app();
+        app.editor().set_text("draft");
+        app.key(action("copy-mode")).unwrap();
+        assert_eq!(app.editor().text(), "draft");
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

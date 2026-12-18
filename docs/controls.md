@@ -13,11 +13,24 @@ Press F1 or open F2 → Settings → Keyboard shortcuts to view and edit shortcu
 | Left, Right, Home, End | Move within input |
 | Ctrl+Left, Ctrl+Right | Switch to the previous or next connection in tab order, wrapping at either end |
 | Page Up, Page Down, Ctrl+End | Scroll output or return to live output |
+| Ctrl+G | Select text in the focused output pane |
 | Ctrl+C | Open the quit prompt. Press Ctrl+C again to confirm or Esc to cancel. |
 
 The editor accepts function keys, navigation keys, Alt+letter or digit, and Ctrl+letter. Ctrl+H, Ctrl+I, Ctrl+J and Ctrl+M share terminal codes with Backspace, Tab and Enter. Some terminals reserve additional shortcuts. To move by word in the input editor, select the corresponding action and assign a key.
 
 Click a connection or pane to focus it, scroll with the mouse wheel, and drag pane dividers to resize. Drag the status line above the input to resize the input area. Disable mouse input in Settings to use the terminal’s own selection and scrolling. Changes are saved in `keybindings.json` in the mushr configuration directory.
+
+## Copy output
+
+Drag across text in the main window or a side pane. Release the mouse to keep the selection highlighted, then press **y** or **Enter** to copy. **Esc** or **q** cancels. A click without dragging just focuses the pane.
+
+With the keyboard, focus a pane with **F6** and press **Ctrl+G**. The cursor starts at the beginning of the bottom visible row. You can move freely before highlighting anything. Move to the first character you want, press **v** to start there, then extend the highlight and press **y**. Your command draft stays intact.
+
+- Use **h j k l** or the arrow keys to move, and **w** or **b** to jump by word.
+- **0** and **$** move to the start and end of a row. **g** and **G** jump to the beginning and end of the buffered output. **Page Up** and **Page Down** move a screen at a time.
+- **V** toggles whole-row selection.
+
+Moving past the top or bottom scrolls the pane, both before and during selection. With the mouse, hold a drag above or below the text area to keep scrolling, or use the wheel. The selection stays anchored while new messages arrive. Copying or cancelling restores the previous view. With F5 split history, Ctrl+G selects the history area and the mouse can select either half. Copying preserves displayed row breaks and removes colors and trailing padding. If no local clipboard utility is available, your terminal must allow OSC 52 clipboard writes.
 
 ## Menu navigation
 

@@ -1,7 +1,172 @@
 use super::*;
 use crate::layout::{LayoutNode, PaneRect, SplitSide};
+use std::time::{Duration, Instant};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
+
+#[derive(Default)]
+pub(super) struct CopyState {
+    views: Vec<CopyView>,
+    selection: Option<CopySelection>,
+}
+
+struct CopyView {
+    pane: String,
+    rect: Rect,
+    limit: Option<usize>,
+    prompt: Vec<Cell>,
+    live: bool,
+}
+
+struct CopySelection {
+    pane: String,
+    rect: Rect,
+    text: selection::Selection,
+    top: usize,
+    max_top: usize,
+    pressed: Option<(usize, usize)>,
+    visible: bool,
+    auto_scroll: Option<(Instant, usize, bool)>,
+}
+
+impl CopyView {
+    fn select(&self, panes: &Panes, press: Option<(usize, usize)>) -> CopySelection {
+        let w = self.rect.width as usize;
+        let h = self.rect.height as usize;
+        let mut rows = Vec::new();
+        // Scrollback offsets count logical lines. Map the displayed bottom to
+        // a wrapped row once, then keep both ends of a selection in that space.
+        let mut end = 0;
+        if let Some(lines) = panes.scrollback(&self.pane) {
+            let offset = if self.live { 0 } else { lines.offset() };
+            for (i, line) in lines.visible_at(usize::MAX, 0).enumerate() {
+                rows.extend(wrap_line(line, w, panes.timestamps, self.limit));
+                if i + 1 == lines.len() - offset {
+                    end = rows.len();
+                }
+            }
+            if !self.prompt.is_empty() {
+                rows.extend(wrap(&self.prompt, &[], w, self.limit, String::new()));
+                if offset == 0 {
+                    end = rows.len();
+                }
+            }
+        }
+        let top = end.saturating_sub(h);
+        if end < h {
+            rows.splice(..0, (end..h).map(|_| " ".repeat(w)));
+        }
+        let (x, y) = press.map_or((0, h - 1), |(x, y)| {
+            (x - self.rect.x as usize, y - self.rect.y as usize)
+        });
+        CopySelection {
+            pane: self.pane.clone(),
+            rect: self.rect,
+            max_top: rows.len() - h,
+            top,
+            text: selection::Selection::new(rows, x, top + y),
+            pressed: press,
+            visible: press.is_none(),
+            auto_scroll: None,
+        }
+    }
+}
+
+impl CopySelection {
+    fn follow_cursor(&mut self) {
+        let row = self.text.cursor_row();
+        self.top = self
+            .top
+            .min(row)
+            .max((row + 1).saturating_sub(self.rect.height as usize));
+    }
+
+    fn extend_edge(&mut self, x: usize, down: bool) -> bool {
+        let old = self.top;
+        let y = if down {
+            self.top = (self.top + 1).min(self.max_top);
+            self.top + self.rect.height as usize - 1
+        } else {
+            self.top = self.top.saturating_sub(1);
+            self.top
+        };
+        self.text.point(x, y);
+        old != self.top
+    }
+}
+
+impl Panes {
+    pub fn start_copy(&mut self) -> bool {
+        let mut state = self.copy.borrow_mut();
+        state.selection = state
+            .views
+            .iter()
+            .find(|v| v.pane == self.active)
+            .map(|v| v.select(self, None));
+        state.selection.is_some()
+    }
+
+    pub fn selecting(&self) -> bool {
+        self.copy
+            .borrow()
+            .selection
+            .as_ref()
+            .is_some_and(|s| s.visible && s.text.selecting())
+    }
+
+    pub fn copy_dragging(&self) -> bool {
+        self.copy
+            .borrow()
+            .selection
+            .as_ref()
+            .is_some_and(|s| s.pressed.is_some())
+    }
+
+    pub fn tick_copy(&mut self, now: Instant) -> bool {
+        if let Some(s) = &mut self.copy.get_mut().selection
+            && let Some((next, x, down)) = s.auto_scroll
+            && now >= next
+        {
+            let moved = s.extend_edge(x, down);
+            s.auto_scroll = moved.then_some((now + Duration::from_millis(80), x, down));
+            return moved;
+        }
+        false
+    }
+
+    pub fn copying(&self) -> bool {
+        self.copy
+            .borrow()
+            .selection
+            .as_ref()
+            .is_some_and(|s| s.visible)
+    }
+
+    pub fn cancel_copy(&mut self) {
+        self.copy.get_mut().selection = None;
+    }
+
+    pub fn copy_motion(&mut self, motion: &str) {
+        if let Some(s) = &mut self.copy.get_mut().selection {
+            let height = s.rect.height as usize;
+            match motion {
+                "pageup" => s.top = s.top.saturating_sub(height),
+                "pagedown" => s.top = (s.top + height).min(s.max_top),
+                _ => {}
+            }
+            s.text.motion(motion, height);
+            s.follow_cursor();
+        }
+    }
+
+    pub fn take_copy(&mut self) -> String {
+        self.copy
+            .get_mut()
+            .selection
+            .take()
+            .map_or_else(String::new, |s| s.text.text())
+    }
+}
 
 pub(super) struct Drag {
     path: Vec<SplitSide>,
@@ -130,10 +295,14 @@ impl Panes {
         output_width: usize,
         commands: Option<(&str, &[&str], usize)>,
     ) -> Vec<String> {
+        let mut copy = self.copy.borrow_mut();
+        copy.views.clear();
+        let mut matched = false;
         self.last_width.set(width);
         self.last_height.set(height);
         let mut rows = vec![String::new(); height];
         if width == 0 || height == 0 {
+            copy.selection = None;
             return rows;
         }
         let (mut panes, _) = self.geometry();
@@ -207,6 +376,46 @@ impl Panes {
                     )
                 }
             }
+            // Save layout and the redacted prompt. Snapshot history only on entry.
+            // Treat the two halves of a history split as separate text areas.
+            if commands.is_none() && w > 0 && h > 1 {
+                let split = self.history_views.contains(&pane) && h >= 5;
+                let end = if split { 1 + (h - 2) / 2 } else { h };
+                for range in [1..end, end + 1..h] {
+                    if range.is_empty() {
+                        continue;
+                    }
+                    let area = Rect {
+                        x: rect.x + u16::from(rect.x > 0),
+                        y: rect.y + range.start as u16,
+                        width: w as u16,
+                        height: range.len() as u16,
+                    };
+                    let live = range.start != 1;
+                    let body = &mut output[range];
+                    copy.views.push(CopyView {
+                        pane: pane.clone(),
+                        rect: area,
+                        limit: (pane == "main").then_some(output_width.max(2).min(w)),
+                        prompt: if pane == "main" && (!split || live) {
+                            partial.to_vec()
+                        } else {
+                            vec![]
+                        },
+                        live,
+                    });
+                    if let Some(s) = &copy.selection
+                        && s.pane == pane
+                        && self.active == pane
+                        && s.rect == area
+                    {
+                        matched = true;
+                        if s.visible {
+                            body.swap_with_slice(&mut s.text.render(s.top, body.len()));
+                        }
+                    }
+                }
+            }
             for (i, s) in output.into_iter().enumerate() {
                 let row = &mut rows[rect.y as usize + i];
                 if rect.x > 0 {
@@ -219,9 +428,85 @@ impl Panes {
                 }
             }
         }
+        if !matched {
+            copy.selection = None;
+        }
         rows
     }
     pub fn mouse(&mut self, x: usize, y: usize, button: u16, release: bool) {
+        if let Some(s) = &mut self.copy.get_mut().selection {
+            if button == 0 && !release && contains(s.rect, x, y) && s.visible {
+                s.text
+                    .reset(x - s.rect.x as usize, s.top + y - s.rect.y as usize);
+                s.pressed = Some((x, y));
+                s.auto_scroll = None;
+                s.visible = false;
+                return;
+            }
+            if matches!(button, 64 | 65)
+                && !release
+                && (s.pressed.is_some() || contains(s.rect, x, y))
+            {
+                let old = s.top;
+                s.top = if button == 64 {
+                    old.saturating_sub(3)
+                } else {
+                    (old + 3).min(s.max_top)
+                };
+                s.auto_scroll = None;
+                if s.pressed.is_some() {
+                    s.visible = true;
+                    s.text.point(
+                        x.saturating_sub(s.rect.x as usize),
+                        s.top
+                            + y.saturating_sub(s.rect.y as usize)
+                                .min(s.rect.height as usize - 1),
+                    );
+                } else {
+                    for _ in 0..old.abs_diff(s.top) {
+                        s.text.motion(
+                            if button == 64 { "up" } else { "down" },
+                            s.rect.height as usize,
+                        );
+                    }
+                }
+                s.follow_cursor();
+                return;
+            }
+        }
+        if (button == 32 || release)
+            && let Some(s) = &mut self.copy.get_mut().selection
+            && let Some(start) = s.pressed
+        {
+            if start != (x, y) || s.visible {
+                s.visible = true;
+                let col = x
+                    .saturating_sub(s.rect.x as usize)
+                    .min(s.rect.width as usize - 1);
+                let first = s.rect.y as usize;
+                let last = first + s.rect.height as usize - 1;
+                if !release && (y < first || y > last) {
+                    let down = y > last;
+                    if !s.auto_scroll.is_some_and(|(_, _, d)| d == down) {
+                        s.extend_edge(col, down);
+                        s.auto_scroll =
+                            Some((Instant::now() + Duration::from_millis(160), col, down));
+                    } else if let Some((_, x, _)) = &mut s.auto_scroll {
+                        *x = col;
+                    }
+                } else {
+                    s.auto_scroll = None;
+                }
+                s.text.point(col, s.top + (y.clamp(first, last) - first));
+            }
+            if release {
+                s.pressed = None;
+                if !s.visible {
+                    self.cancel_copy();
+                }
+            }
+            return;
+        }
         if release {
             self.drag = None;
             return;
@@ -238,6 +523,7 @@ impl Panes {
             }
             return;
         }
+        self.cancel_copy();
         let (panes, bars) = self.geometry();
         if let Some(p) = panes.iter().find(|p| contains(p.rect, x, y)) {
             self.active = p.pane.clone();
@@ -273,6 +559,14 @@ impl Panes {
                         false
                     }
                 });
+                if self.drag.is_none() {
+                    let mut state = self.copy.borrow_mut();
+                    state.selection = state
+                        .views
+                        .iter()
+                        .find(|v| contains(v.rect, x, y))
+                        .map(|v| v.select(self, Some((x, y))));
+                }
             }
         }
     }
@@ -349,24 +643,24 @@ fn draw_lines(
         if end == 0 {
             break;
         }
-        let mut parser = crate::ansi::Parser::default();
-        parser.feed(line.raw.as_bytes());
-        let prefix = if time && limit.unwrap_or(w) >= 12 {
-            format!(
-                "{:02}:{:02}:{:02} ",
-                line.timestamp / 3600 % 24,
-                line.timestamp / 60 % 60,
-                line.timestamp % 60
-            )
-        } else {
-            String::new()
-        };
-        append(
-            out,
-            &mut end,
-            wrap(parser.partial(), &line.highlights, w, limit, prefix),
-        )
+        append(out, &mut end, wrap_line(line, w, time, limit));
     }
+}
+
+fn wrap_line(line: &StyledLine, w: usize, time: bool, limit: Option<usize>) -> Vec<String> {
+    let mut parser = crate::ansi::Parser::default();
+    parser.feed(line.raw.as_bytes());
+    let prefix = if time && limit.unwrap_or(w) >= 12 {
+        format!(
+            "{:02}:{:02}:{:02} ",
+            line.timestamp / 3600 % 24,
+            line.timestamp / 60 % 60,
+            line.timestamp % 60
+        )
+    } else {
+        String::new()
+    };
+    wrap(parser.partial(), &line.highlights, w, limit, prefix)
 }
 fn append(out: &mut [String], end: &mut usize, rows: Vec<String>) {
     for line in rows.into_iter().rev().take(*end) {
@@ -521,6 +815,97 @@ mod tests {
             assert_eq!(strip_ansi(new).width(), 80);
         }
         assert_eq!(p.render(80, 20, &[]), before);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn cursor_and_visual_motion_cross_wrapped_viewport_edges() {
+        let root = std::env::temp_dir().join(format!("mushr-scroll-copy-{}", std::process::id()));
+        let mut p = Panes::new(&ConfigStore::new(ConfigPaths::new(&root)), None, None).unwrap();
+        for line in [
+            "one", "two", "three", "four", "five", "six", "seven", "eight",
+        ] {
+            push(&mut p, line);
+        }
+        p.scroll(2);
+        let before = p.render(20, 4, &[]);
+        assert!(p.start_copy());
+        assert!(!p.selecting());
+        assert_eq!(strip_ansi(&before[3]), strip_ansi(&p.render(20, 4, &[])[3]));
+        p.copy_motion("pageup");
+        assert!(!p.selecting());
+        assert!(strip_ansi(&p.render(20, 4, &[])[1]).starts_with("one"));
+        p.copy_motion("V");
+        push(&mut p, "new");
+        p.copy_motion("G");
+        assert!(strip_ansi(&p.render(20, 4, &[])[3]).starts_with("eight"));
+        assert_eq!(p.take_copy(), "three\nfour\nfive\nsix\nseven\neight");
+        p.scroll(0);
+        push(&mut p, "abcdefghijklmnopqrst");
+        p.render_with_width(20, 4, &[], 5);
+        assert!(p.start_copy());
+        p.copy_motion("V");
+        for _ in 0..3 {
+            p.copy_motion("k");
+        }
+        assert_eq!(p.take_copy(), "abcde\nfghij\nklmno\npqrst");
+    }
+
+    #[test]
+    fn held_mouse_drag_scrolls_until_release() {
+        let root = std::env::temp_dir().join(format!("mushr-drag-copy-{}", std::process::id()));
+        let mut p = Panes::new(&ConfigStore::new(ConfigPaths::new(&root)), None, None).unwrap();
+        for i in 0..10 {
+            push(&mut p, &i.to_string());
+        }
+        p.render(20, 4, &[]);
+        p.mouse(0, 3, 0, false);
+        p.mouse(0, 0, 32, false);
+        let now = Instant::now() + Duration::from_secs(1);
+        assert!(p.tick_copy(now));
+        assert!(strip_ansi(&p.render(20, 4, &[])[1]).starts_with('5'));
+        p.mouse(0, 0, 0, true);
+        assert!(!p.tick_copy(now + Duration::from_secs(1)));
+        assert_eq!(p.take_copy(), "5\n6\n7\n8\n9");
+        p.scroll(4);
+        p.render(20, 4, &[]);
+        p.mouse(0, 3, 0, false);
+        p.mouse(0, 4, 32, false);
+        assert!(p.tick_copy(now));
+        p.mouse(0, 4, 0, true);
+        assert_eq!(p.take_copy(), "5\n6\n7");
+    }
+
+    #[test]
+    fn copy_stays_in_the_selected_pane_as_output_arrives() {
+        let root = std::env::temp_dir().join(format!("mushr-copy-{}", std::process::id()));
+        let mut p = Panes::new(&ConfigStore::new(ConfigPaths::new(&root)), None, None).unwrap();
+        push(&mut p, "main message");
+        p.command("pane split v pages").unwrap();
+        p.router
+            .ensure_spawn("pages")
+            .push(StyledLine::from_ansi("side message"));
+        p.render(80, 10, &[]);
+        p.mouse(44, 9, 0, false);
+        assert!(!p.copying());
+        p.mouse(0, 9, 32, false);
+        p.mouse(0, 9, 0, true);
+        assert!(p.copying());
+        p.router
+            .ensure_spawn("pages")
+            .push(StyledLine::from_ansi("new output"));
+        let rows = p.render(80, 10, &[]);
+        assert!(rows.iter().all(|r| strip_ansi(r).width() == 80));
+        assert_eq!(p.take_copy(), "side");
+        p.mouse(0, 9, 0, false);
+        p.mouse(0, 9, 0, true);
+        assert!(!p.copying());
+        assert!(p.start_copy());
+        p.copy_motion("v");
+        p.copy_motion("$");
+        assert_eq!(p.take_copy(), "main message");
+        assert!(p.start_copy());
+        p.render(60, 10, &[]);
+        assert!(!p.copying());
         std::fs::remove_dir_all(root).unwrap();
     }
     #[test]

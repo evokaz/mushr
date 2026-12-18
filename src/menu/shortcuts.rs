@@ -48,6 +48,7 @@ fn label(action: &str) -> &str {
         "pagedown" => "Scroll down",
         "live" => "Return to live output",
         "interrupt" => "Interrupt / quit",
+        "copy-mode" => "Copy pane text",
         _ => action,
     }
 }

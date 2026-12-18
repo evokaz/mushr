@@ -1,6 +1,7 @@
 pub mod ansi;
 pub mod automation;
 pub mod buffer;
+pub mod clipboard;
 pub mod config;
 pub mod controls;
 pub mod input;

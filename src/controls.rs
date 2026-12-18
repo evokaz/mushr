@@ -35,6 +35,8 @@ struct ControlsFile {
     mouse: bool,
     #[serde(default)]
     order: Vec<String>,
+    #[serde(default)]
+    copy_mode_migrated: bool,
 }
 
 fn default_mouse() -> bool {
@@ -70,6 +72,7 @@ fn default_bindings() -> BTreeMap<String, String> {
         ("ctrl-left", "prev"),
         ("ctrl-right", "next"),
         ("ctrl-c", "interrupt"),
+        ("ctrl-g", "copy-mode"),
         ("alt-1", "select1"),
         ("alt-2", "select2"),
         ("alt-3", "select3"),
@@ -122,6 +125,7 @@ pub const ACTIONS: &[&str] = &[
     "select8",
     "select9",
     "interrupt",
+    "copy-mode",
 ];
 fn allowed_action(action: &str) -> bool {
     ACTIONS.contains(&action)
@@ -146,10 +150,17 @@ impl Controls {
                 bindings: default_bindings(),
                 mouse: default_mouse(),
                 order: Vec::new(),
+                copy_mode_migrated: true,
             },
             Err(error) => return Err(format!("could not read {}: {error}", path.display())),
         };
         let mut saved_bindings = file.bindings;
+        // Add the new default to older files without overwriting a custom binding.
+        if !file.copy_mode_migrated {
+            saved_bindings
+                .entry("ctrl-g".into())
+                .or_insert_with(|| "copy-mode".into());
+        }
         // Older versions named the Ctrl-arrow keys after their editing actions.
         // Preserve custom actions and leave unbound keys absent.
         for (old, key, new_action) in [
@@ -474,6 +485,7 @@ impl Controls {
                 bindings: self.bindings.clone(),
                 mouse: self.mouse,
                 order: self.order.clone(),
+                copy_mode_migrated: true,
             },
             false,
         )
@@ -634,6 +646,10 @@ mod tests {
     fn decodes_fragmented_function_keys_and_defaults() {
         let mut controls = controls();
         assert_eq!(
+            controls.feed(b"\x07", false),
+            vec![Key::Action("copy-mode".into())]
+        );
+        assert_eq!(
             controls.feed(b"\x7f\x1b1x", false),
             vec![
                 Key::Action("backspace".into()),
@@ -645,6 +661,22 @@ mod tests {
         assert_eq!(
             controls.feed(b"5~", false),
             vec![Key::Action("split".into())]
+        );
+    }
+    #[test]
+    fn copy_mode_migrates_without_overwriting_custom_or_unbound_keys() {
+        let controls = controls();
+        fs::create_dir_all(controls.path.parent().unwrap()).unwrap();
+        fs::write(&controls.path, r#"{"bindings":{"ctrl-g":"help"}}"#).unwrap();
+        let store = ConfigStore::new(ConfigPaths::new(controls.path.parent().unwrap()));
+        let mut reloaded = Controls::new(&store).unwrap();
+        assert_eq!(reloaded.binding("ctrl-g"), Some("help"));
+        reloaded.command("unbind ctrl-g").unwrap();
+        assert_eq!(Controls::new(&store).unwrap().binding("ctrl-g"), None);
+        fs::write(&controls.path, r#"{"bindings":{"f1":"help"}}"#).unwrap();
+        assert_eq!(
+            Controls::new(&store).unwrap().binding("ctrl-g"),
+            Some("copy-mode")
         );
     }
     #[test]

@@ -459,6 +459,11 @@ fn main() -> io::Result<()> {
                 dirty = true
             }
         }
+        if app.overlay.is_none()
+            && let Some(s) = app.sessions.get_mut(app.active)
+        {
+            dirty |= s.panes.tick_copy(Instant::now());
+        }
         if capture != Some(app.controls.mouse_enabled()) {
             Terminal::set_mouse_enabled(app.controls.mouse_enabled())?;
             capture = Some(app.controls.mouse_enabled());

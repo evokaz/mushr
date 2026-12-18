@@ -17,6 +17,7 @@ The menu opens with **Worlds** selected. Press Right, then choose **Quick connec
 ## While connected
 
 - **F4** searches commands you’ve sent to this world. With enough space, the list opens in the lower half of the main pane so you can still see incoming messages. Type to filter, use Up and Down to select a command, then press Enter to edit it or F4 again to dismiss the list.
+- Drag across output or press **Ctrl+G** to navigate with the arrow keys. Press **v** to start highlighting and keep moving to extend the selection. Press **y** to copy or **Esc** to cancel.
 - **F5** splits the focused pane so you can read older output while new messages arrive. Press F5 again to close the split. **Ctrl+End** returns to the newest messages.
 - **F2** opens the menu. Use Up and Down to choose a category, Right or Tab to browse its actions and Enter to select. Left returns to categories and Escape goes back.
 

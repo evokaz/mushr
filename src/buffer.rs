@@ -59,6 +59,9 @@ impl<T> Scrollback<T> {
     pub fn live(&mut self) {
         self.offset = 0;
     }
+    pub(crate) fn len(&self) -> usize {
+        self.lines.len()
+    }
     pub fn offset(&self) -> usize {
         self.offset
     }
