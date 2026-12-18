@@ -9,6 +9,7 @@ enum Choice {
     Menu(&'static str),
     Action(String),
     Connect(usize),
+    WorldEntry(String, Option<String>),
     Switch(usize),
     Form(&'static str, &'static str),
     ProfileWorld(&'static str, &'static str, String),
@@ -121,10 +122,13 @@ impl App {
         use Choice::*;
         let mut items: Items = vec![];
         let action = |s: &str| Action(s.into());
-        // Keep the standalone password form available through slash commands.
+        // Keep hidden actions available to slash commands and profile editors.
         let profile_items = profiles::MENU
             .iter()
             .filter(|(_, template)| !template.starts_with("character password "))
+            .filter(|(label, _)| {
+                name != "Worlds" || !matches!(*label, "Edit character" | "History settings")
+            })
             .filter(|(_, template)| name != "Settings" || template.starts_with("settings "))
             .map(|&(label, template)| (label.into(), Form(label, template)));
         match name {
@@ -243,6 +247,10 @@ impl App {
                     .ok_or("World unavailable")?;
                 self.request_open(p, true)?
             }
+            WorldEntry(id, character_id) => {
+                let profile = self.saved_profile(&id, character_id.as_deref())?;
+                self.request_open(profile, true)?;
+            }
             Switch(i) => {
                 self.overlay = None;
                 self.switch(i)
@@ -340,8 +348,33 @@ impl App {
                     self.overlay("Select world", items);
                     return Ok(());
                 }
-                if cmd == "character list [world]" {
-                    return self.choose(Run(cmd, "character list".into()));
+                if matches!(cmd, "world list" | "character list [world]") {
+                    let worlds = self.store.load_worlds().map_err(|e| e.to_string())?;
+                    let mut items = Vec::new();
+                    if cmd == "world list" {
+                        for (name, world, character) in profiles::world_tree(&worlds) {
+                            items.push((
+                                name,
+                                WorldEntry(world.into(), character.map(String::from)),
+                            ));
+                        }
+                    } else {
+                        for (world, name) in worlds.iter().zip(profiles::world_names(&worlds)) {
+                            for character in profiles::character_names(world) {
+                                items.push((format!("{name} / {character}"), Back));
+                            }
+                        }
+                    }
+                    if items.is_empty() {
+                        let empty = if worlds.is_empty() {
+                            "No worlds saved"
+                        } else {
+                            "No characters saved"
+                        };
+                        items.push((empty.into(), Back));
+                    }
+                    self.overlay(label, items);
+                    return Ok(());
                 }
                 if !cmd.contains('<') {
                     let run = Run(cmd, cmd.into());
@@ -419,6 +452,27 @@ impl App {
         }
         Ok(())
     }
+    fn saved_profile(&self, id: &str, character_id: Option<&str>) -> Result<Profile> {
+        let world = self
+            .store
+            .load_worlds()
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .find(|w| w.id == id)
+            .ok_or("World unavailable")?;
+        let character = character_id
+            .map(|id| {
+                world
+                    .characters
+                    .iter()
+                    .find(|c| c.id == id)
+                    .cloned()
+                    .ok_or("Character unavailable")
+            })
+            .transpose()?;
+        Ok(Profile { world, character })
+    }
+
     fn profile_form(
         &mut self,
         label: &'static str,
@@ -698,6 +752,22 @@ impl App {
         }
         if self.overlay.as_ref().is_some_and(|o| o.fields.is_some()) {
             return self.form_key(key, h);
+        }
+        if matches!(key, Key::Text('e'))
+            && let Some(o) = &self.overlay
+            && let Some((_, Choice::WorldEntry(id, character))) = o.items.get(o.index)
+        {
+            let profile = self.saved_profile(id, character.as_deref())?;
+            let edit = if character.is_some() {
+                "Edit character"
+            } else {
+                "Edit world"
+            };
+            let &(label, cmd) = profiles::MENU
+                .iter()
+                .find(|(label, _)| *label == edit)
+                .ok_or("Editor unavailable")?;
+            return self.profile_form(label, cmd, &profile.world, profile.character.as_ref());
         }
         if let Some(o) = &mut self.overlay {
             let n = o.filtered().len();
@@ -1235,7 +1305,13 @@ impl App {
                     rows[h - 1] = line;
                     cursor = Some((col, h - 1))
                 } else {
-                    rows[h - 1] = clip("  ↑ ↓  Navigate     Enter  Select     Esc  Back", w)
+                    let hint = if matches!(o.items.get(o.index), Some((_, Choice::WorldEntry(..))))
+                    {
+                        "  Enter  Connect    e  Edit    Esc  Back    ↑ ↓  Navigate"
+                    } else {
+                        "  ↑ ↓  Navigate     Enter  Select     Esc  Back"
+                    };
+                    rows[h - 1] = clip(hint, w)
                 }
             }
         } else if let Some(s) = self.sessions.get(self.active) {

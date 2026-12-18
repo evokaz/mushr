@@ -81,9 +81,9 @@ fn profile_actions_return_to_refreshed_worlds_dashboard() {
         app.store.load_worlds().unwrap()[0].characters[0].username,
         "Alice"
     );
-    let edit_character = open_form(&mut app, "Edit character");
-    app.key(action("enter")).unwrap(); // Select world
-    app.key(action("enter")).unwrap(); // Select character
+    let edit_character = open_form(&mut app, "List worlds");
+    app.key(action("down")).unwrap(); // Select Alice in Town
+    app.key(Key::Text('e')).unwrap();
     app.key(Key::Paste(" II".into())).unwrap();
     app.key(action("up")).unwrap();
     app.key(action("enter")).unwrap();
@@ -156,11 +156,11 @@ fn add_character_selects_saved_world_and_handles_empty_catalog() {
 }
 
 #[test]
-fn list_characters_shows_world_tree_including_empty_worlds() {
+fn list_worlds_shows_world_tree_including_empty_worlds() {
     let (mut app, _rx, root) = test_app();
     app.menu("Worlds");
-    open_form(&mut app, "List characters");
-    assert_eq!(app.overlay.as_ref().unwrap().title, "List characters");
+    open_form(&mut app, "List worlds");
+    assert_eq!(app.overlay.as_ref().unwrap().title, "List worlds");
     assert_eq!(app.overlay.as_ref().unwrap().items[0].0, "No worlds saved");
     app.key(action("esc")).unwrap();
 
@@ -175,9 +175,9 @@ fn list_characters_shows_world_tree_including_empty_worlds() {
         profiles::manage(&app.store, command).unwrap();
     }
     app.menu("Worlds");
-    open_form(&mut app, "List characters");
+    open_form(&mut app, "List worlds");
     let overlay = app.overlay.as_ref().unwrap();
-    assert_eq!(overlay.title, "List characters");
+    assert_eq!(overlay.title, "List worlds");
     let rows: Vec<_> = overlay
         .items
         .iter()
@@ -196,6 +196,61 @@ fn list_characters_shows_world_tree_including_empty_worlds() {
     );
     app.key(action("esc")).unwrap();
     assert_eq!(app.overlay.as_ref().unwrap().title, "Worlds");
+
+    open_form(&mut app, "List characters");
+    let rows: Vec<_> = app
+        .overlay
+        .as_ref()
+        .unwrap()
+        .items
+        .iter()
+        .map(|(label, _)| label.as_str())
+        .collect();
+    assert_eq!(rows, ["Alpha / Hero", "Alpha / Mage", "Gamma / Hero"]);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn list_worlds_connects_selected_world_or_character() {
+    let (mut app, _rx, root) = test_app();
+    for command in [
+        "world add alpha Alpha localhost 1",
+        "character add alpha hero Hero hero",
+    ] {
+        profiles::manage(&app.store, command).unwrap();
+    }
+    for character in [false, true] {
+        app.menu("Worlds");
+        open_form(&mut app, "List worlds");
+        if character {
+            app.key(action("down")).unwrap();
+        }
+        app.key(action("enter")).unwrap();
+        let session = app.sessions.last().expect("selected entry opens a session");
+        assert_eq!(session.profile.world.id, "alpha");
+        assert_eq!(
+            session.profile.character.as_ref().map(|c| c.id.as_str()),
+            character.then_some("hero")
+        );
+        let _ = session.tx.try_send(Command::Close);
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn list_worlds_edit_key_opens_selected_world() {
+    let (mut app, _rx, root) = test_app();
+    profiles::manage(&app.store, "world add alpha Alpha localhost 4201").unwrap();
+    app.menu("Worlds");
+    open_form(&mut app, "List worlds");
+    app.key(Key::Text('e')).unwrap();
+    assert!(app.overlay.as_ref().unwrap().fields.is_some());
+    app.key(Key::Paste(" II".into())).unwrap();
+    for _ in 0..8 {
+        app.key(action("tab")).unwrap();
+    }
+    app.key(action("enter")).unwrap();
+    assert_eq!(app.store.load_worlds().unwrap()[0].name, "Alpha II");
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -298,7 +353,6 @@ fn profile_actions_live_in_worlds_and_configuration_in_settings() {
         "Delete world",
         "List characters",
         "Add character",
-        "Edit character",
         "Delete character",
     ];
     for label in profile_actions {
@@ -314,6 +368,9 @@ fn profile_actions_live_in_worlds_and_configuration_in_settings() {
             .iter()
             .any(|(name, _)| name == "Set character password")
     );
+    for label in ["Edit character", "History settings"] {
+        assert!(!items.iter().any(|(name, _)| name == label), "{label}");
+    }
 
     app.menu("Settings");
     let items = &app.overlay.as_ref().unwrap().items;

@@ -187,6 +187,27 @@ pub fn character_names(world: &WorldProfile) -> Vec<String> {
         .collect()
 }
 
+/// Tree labels and stable world and character IDs for each selectable row.
+pub fn world_tree(worlds: &[WorldProfile]) -> Vec<(String, &str, Option<&str>)> {
+    let mut rows = Vec::new();
+    for (world, name) in worlds.iter().zip(world_names(worlds)) {
+        rows.push((name, world.id.as_str(), None));
+        for (i, character) in character_names(world).into_iter().enumerate() {
+            let branch = if i + 1 == world.characters.len() {
+                "└─"
+            } else {
+                "├─"
+            };
+            rows.push((
+                format!("  {branch} {character}"),
+                world.id.as_str(),
+                Some(world.characters[i].id.as_str()),
+            ));
+        }
+    }
+    rows
+}
+
 // Normalize display names and the shorter add syntax before dispatching to
 // the catalog, which continues to use stable keys for edits and credentials.
 fn normalize(store: &ConfigStore, words: &mut Vec<String>) -> Result<(), String> {
@@ -400,18 +421,10 @@ fn manage_character(
                 if worlds.is_empty() {
                     return Ok("No worlds saved".into());
                 }
-                let mut rows = Vec::new();
-                for (world, name) in worlds.iter().zip(world_names(worlds)) {
-                    rows.push(name);
-                    for (i, character) in character_names(world).into_iter().enumerate() {
-                        let branch = if i + 1 == world.characters.len() {
-                            "└─"
-                        } else {
-                            "├─"
-                        };
-                        rows.push(format!("  {branch} {character}"));
-                    }
-                }
+                let rows: Vec<_> = world_tree(worlds)
+                    .into_iter()
+                    .map(|(label, _, _)| label)
+                    .collect();
                 return Ok(rows.join("\n"));
             };
             let Some(world) = catalog.get(world_id) else {
@@ -850,7 +863,7 @@ impl Player {
             let mode = profile.login_mode();
             if !matches!(mode, SavedLoginMode::Manual) && credential.is_none() {
                 return Err(
-                    "Missing password. Use Edit character to set a password before auto-login"
+                    "Missing password. Use /character edit to set a password before auto-login"
                         .into(),
                 );
             }

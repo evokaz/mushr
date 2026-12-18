@@ -69,15 +69,15 @@ with tempfile.TemporaryDirectory() as home:
         key(b"Menu Town\tmenu.example\t4201\t\x1b[C\t\t\t\t\t\r")
         wait_for(b"world added: menu-town")
         time.sleep(0.15)
-        # The dashboard keeps Add world selected and now lists the saved world.
-        key(b"\x1b[B\r")  # Edit world
-        wait_for(b"Select world", b"Menu Town")
-        key(b"\r")
+        # Return to List worlds and edit the selected tree entry.
+        key(b"\x1b[A\r")
+        wait_for(b"Menu Town", b"List worlds")
+        key(b"e")
         wait_for(b"menu.example", b"4201")
         key(b" II\x1b[A\r")
         wait_for(b"world updated: menu-town")
         time.sleep(0.15)
-        key(b"\x1b[B\r")  # Delete world
+        key(b"\x1b[B\x1b[B\x1b[B\r")  # Delete world
         wait_for(b"Select world", b"Menu Town II")
         key(b"\r")
         wait_for(b"Delete Menu Town II?", b"Cancel", b"Confirm delete")

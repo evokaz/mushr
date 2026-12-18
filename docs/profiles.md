@@ -5,17 +5,17 @@ contain character entries that select a username and optional automatic login
 flow. Passwords are kept in the separate `credentials.json` file and are never
 written into a world profile.
 
-Open **Worlds** (F3) to list, add, edit or delete worlds and characters. Open **Settings** (F2 → Settings) to configure logging, history and connection protocols. Use Tab or the Up and Down keys to move between fields. Enter names with spaces directly and select **Confirm** to apply. The examples below show command syntax. When typing slash commands, enclose names containing spaces in double quotes.
+Open **Worlds** (F3) and choose **List worlds** to browse the world and character tree. Press Enter on a world or character to connect. Press `e` to edit the selected entry. Open **Settings** (F2 → Settings) to configure logging, history and connection protocols. Use Tab or the Up and Down keys to move between form fields. Enter names with spaces directly and select **Confirm** to apply. The examples below show command syntax. When typing slash commands, enclose names containing spaces in double quotes.
 
 In **Add world**, only Name, Host, and Port are required. You can set Login to **template** and enter a connection template, or choose **prompts** and enter the text the server displays for the username and password. Blank fields keep their defaults, including manual login and the prompt strings `name` and `password`.
 
-Choose **List characters** or type `/character list` to see every saved world with its characters underneath. Worlds without characters stay visible. Use `/character list <world>` to see IDs, names, and usernames for one world.
+Use **List worlds** to see saved worlds with their characters underneath. Worlds without characters stay visible. Type `/character list` to list all characters, or `/character list <world>` to see IDs, names, and usernames for one world.
 
 Choose **Add character** or type `/character add`, select a saved world, then enter the character name and username. Press Escape in the form to return to the world list.
 
 ## Editing and deleting profiles
 
-Choose **Edit world** or **Delete world**, then select a saved world. For characters, choose the world first and then the character. Edit forms show the current values. **Confirm** saves only your changes. Escape discards the draft and returns to the picker. Deletion starts with **Cancel** selected. After you add, edit or delete a profile, the menu reopens with the same action highlighted and the saved connections updated.
+Press `e` in **List worlds** to edit the selected world or character, or use `/world edit` and `/character edit` to select entries through the command forms. Choose **Delete world** or **Delete character** to remove a profile. Edit forms show the current values. **Confirm** saves only your changes. Escape discards the draft and returns to the picker. Deletion starts with **Cancel** selected.
 
 In logging, history and protocol forms, use Left and Right to select a scope or type it and press Tab. The fields show the settings in effect for that scope. Switching scopes replaces the draft. Confirming unchanged values preserves inheritance.
 
@@ -46,15 +46,15 @@ character password
 character delete <world> <character>
 ```
 
-Use **Add character** or **Edit character** to set a password. The `/character password` shortcut also opens a masked form and discards inline arguments.
+Use **Add character** or `/character edit` to set a password. The `/character password` shortcut also opens a masked form and discards inline arguments.
 
-Password fields start masked. With **Password** selected, press **F11** to show or hide the value. In **Edit character**, press **F11** with the field empty to preview the saved password. Typing starts a masked replacement. Leaving the field hides the password again. Saving stores the password as plaintext in
+Password fields start masked. With **Password** selected, press **F11** to show or hide the value. When editing a character, press **F11** with the field empty to preview the saved password. Typing starts a masked replacement. Leaving the field hides the password again. Saving stores the password as plaintext in
 `credentials.json`. Anyone with access to that file or its backups can read it.
 Plain TCP sends credentials without encryption.
 
 ### Automatic character login
 
-1. In **Add character** or **Edit character**, enter a name. Leave **Username** blank to use that name at login, or enter a different server username.
+1. When adding or editing a character, enter a name. Leave **Username** blank to use that name at login, or enter a different server username.
 2. Use Left and Right to choose **Login method**. New characters default to **manual**. **inherit** uses the method shown in parentheses. **manual** sends nothing. Choose **template** for a single login command or **prompts** for separate username and password prompts.
 3. Leave the template and prompt fields blank to use the world's values. The default template is `connect {name} {password}`. Use placeholders here and keep the password out of the template.
 4. Enter the password in the masked **Password** field and confirm plaintext storage when you save. Leave it blank to keep an existing password. Saving the password generates a credential key if needed. Custom keys remain available through `credential=` in slash commands. Open the saved character entry to log in.
