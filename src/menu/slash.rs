@@ -209,13 +209,22 @@ fn argument_values(app: &App, words: &[String]) -> Option<Vec<String>> {
                     .filter(|&id| match action.as_str() {
                         "reopen" => panes.hidden(id),
                         "hide" => id != "main" && !panes.hidden(id),
-                        "remove" => id != "main",
+                        "remove" | "dock" => id != "main",
                         "move" | "swap" => !panes.hidden(id),
                         "title" => true,
                         _ => false,
                     })
                     .map(str::to_owned)
                     .collect(),
+            )
+        }
+        [cmd, action, _]
+            if cmd.eq_ignore_ascii_case("pane") && action.eq_ignore_ascii_case("dock") =>
+        {
+            Some(
+                ["left", "right", "above", "below"]
+                    .map(str::to_owned)
+                    .to_vec(),
             )
         }
         _ => None,

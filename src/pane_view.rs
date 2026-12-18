@@ -365,6 +365,53 @@ mod tests {
         );
     }
     #[test]
+    fn docked_panes_share_rows_above_and_below_main() {
+        let root = std::env::temp_dir().join(format!("mushr-render-rows-{}", std::process::id()));
+        let mut p = Panes::new(&ConfigStore::new(ConfigPaths::new(&root)), None, None).unwrap();
+        for name in ["Alpha", "Beta", "Gamma", "Delta"] {
+            p.command(&format!("pane split v {name}")).unwrap();
+        }
+        for (name, edge) in [
+            ("Alpha", "above"),
+            ("Beta", "above"),
+            ("Gamma", "below"),
+            ("Delta", "below"),
+        ] {
+            p.command(&format!("pane dock {name} {edge}")).unwrap();
+        }
+        let rows = p.render(120, 40, &[]);
+        let header = |rows: &[String], name: &str| {
+            rows.iter()
+                .enumerate()
+                .find_map(|(y, row)| {
+                    let plain = strip_ansi(row);
+                    plain.find(name).map(|x| (x, y))
+                })
+                .unwrap()
+        };
+        let alpha = header(&rows, "Alpha");
+        let beta = header(&rows, "Beta");
+        let main = header(&rows, "main");
+        let gamma = header(&rows, "Gamma");
+        let delta = header(&rows, "Delta");
+        assert_eq!(alpha.1, beta.1);
+        assert_eq!(gamma.1, delta.1);
+        assert_ne!(alpha.0, beta.0);
+        assert_ne!(gamma.0, delta.0);
+        assert!(alpha.1 < main.1 && main.1 < gamma.1);
+
+        p.command("pane dock Beta below").unwrap();
+        let rows = p.render(120, 40, &[]);
+        let beta = header(&rows, "Beta");
+        let gamma = header(&rows, "Gamma");
+        let delta = header(&rows, "Delta");
+        assert_eq!(beta.1, gamma.1);
+        assert_eq!(gamma.1, delta.1);
+        assert!(header(&rows, "Alpha").1 < header(&rows, "main").1);
+        assert!(header(&rows, "main").1 < beta.1);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
     fn nested_drag_and_live_history() {
         let root = std::env::temp_dir().join(format!("mushr-render-{}", std::process::id()));
         let mut p = Panes::new(&ConfigStore::new(ConfigPaths::new(&root)), None, None).unwrap();

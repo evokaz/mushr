@@ -48,6 +48,29 @@ Preview trigger shows matching actions for sample text. GMCP messages match
 as a package name followed by a space and the payload. When using slash commands, double backslashes
 in quoted patterns to preserve a literal backslash through command parsing.
 
+Once a trigger opens a pane, use **F2 → Panes → Dock pane** to place it
+to the left, right, above or below the main output. The input stays at the
+bottom across the full width. For example, to keep pages on the left and
+chat on the right, run these commands after both panes have opened.
+
+```text
+/pane dock Pages left
+/pane dock Chat right
+```
+
+Panes docked above the main output share one row. Panes docked below it
+share a separate row above the input. For example, these commands put
+Pages and Chat side by side below the main output.
+
+```text
+/pane dock Pages below
+/pane dock Chat below
+```
+
+Use `above` in both commands to put the row at the top instead.
+Docking reopens a hidden pane, keeps its messages and saves the
+layout automatically. Use the pane name, even if you changed its title.
+
 Use F2 → Panes to split the focused pane. Enter `v Pages` for side-by-side
 panes or `h Chat` for stacked panes. F6 cycles focus. Drag a divider or enter
 a proportion such as `0.6` in Resize pane. Swap panes exchanges the focused

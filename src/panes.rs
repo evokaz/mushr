@@ -51,6 +51,7 @@ pub const MENU: &[(&str, &str)] = &[
     ("Live output", "scroll live"),
     ("Save pane settings", "save"),
     ("Reload settings", "reload"),
+    ("Dock pane", "pane dock <name> <left|right|above|below>"),
 ];
 
 const DEFAULT_SCROLLBACK: usize = 2_000;
@@ -542,6 +543,26 @@ impl Panes {
 self.reset_state();Ok("Layout reset".into())},
             Some("limit") if parts.len()==3=>{
 self.scrollback_limit=parts[2].parse::<usize>().ok().filter(|n|*n>0).ok_or("Enter positive line limit")?;self.router.set_capacity(self.scrollback_limit);Ok("Scrollback limit updated".into())},
+            Some("dock") if parts.len() == 4 => {
+                use crate::layout::SplitSide;
+                let pane = &parts[2];
+                if pane == "main" || !self.layout.contains(pane) {
+                    return Err("Select an existing spawn pane".into());
+                }
+                let (direction, side) = match parts[3].as_str() {
+                    "left" => (SplitDirection::Vertical, SplitSide::First),
+                    "right" => (SplitDirection::Vertical, SplitSide::Second),
+                    "above" => (SplitDirection::Horizontal, SplitSide::First),
+                    "below" => (SplitDirection::Horizontal, SplitSide::Second),
+                    _ => return Err("Choose left, right, above or below".into()),
+                };
+                self.layout
+                    .reposition(pane, "main", direction, side)
+                    .map_err(|e| e.to_string())?;
+                self.drag = None;
+                self.hidden.remove(pane);
+                Ok(format!("{pane} docked {}", parts[3]))
+            }
             Some("swap") if parts.len()==3&&self.layout.contains(&parts[2])=>{
 if let Some(root)=self.layout.root_mut(){swap(root,&self.active,&parts[2])}
 Ok("Swapped".into())},
@@ -582,7 +603,7 @@ self.layout.resize_split(&self.active, ratio).map_err(|e| e.to_string())?;
  self.next();
 Ok(self.active.clone()) }
             Some("list") => Ok(self.layout.pane_ids().map(str::to_owned).collect::<Vec<_>>().join(" ")),
-            _ => Err("pane syntax: pane split <h|v> [name] | pane remove <name> | pane hide <name> | pane reopen <name> | pane title <name> <title> | pane move <name> | pane resize <ratio> | pane history | pane next | pane list".into()),
+            _ => Err("pane syntax: pane dock <name> <left|right|above|below> | pane split <h|v> [name] | pane remove <name> | pane hide <name> | pane reopen <name> | pane title <name> <title> | pane move <name> | pane resize <ratio> | pane history | pane next | pane list".into()),
         }
     }
 
@@ -1196,6 +1217,55 @@ mod tests {
         assert!(rows.iter().any(|row| row.contains("\x1b[31m")));
         assert!(rows[2].contains("🙂"));
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn docking_trigger_panes_preserves_output_focus_and_saved_layout() {
+        let (mut panes, root) = panes();
+        panes
+            .command("trigger add page literal page move:Pages")
+            .unwrap();
+        panes
+            .command("trigger add chat literal chat copy:Chat")
+            .unwrap();
+        panes.line(cells("page one"));
+        panes.line(cells("chat one"));
+        panes.command("pane move Chat").unwrap();
+        panes.command("pane dock Pages left").unwrap();
+        panes.command("pane dock Chat right").unwrap();
+        assert_eq!(panes.active(), "Chat");
+        assert_eq!(panes.command("pane list").unwrap(), "Pages main Chat");
+        panes.command("pane hide Pages").unwrap();
+        panes.command("pane dock Pages below").unwrap();
+        assert!(!panes.hidden("Pages"));
+        let saved = panes.layout().clone();
+        panes.line(cells("page two"));
+        let rows = panes.render(100, 24, &[]);
+        let row = |text: &str| rows.iter().position(|line| line.contains(text)).unwrap();
+        assert!(row("main") < row("Pages"));
+        assert!(row("Pages") < row("page one"));
+        assert!(row("page one") < row("page two"));
+        for invalid in ["main left", "missing above", "Chat bottom"] {
+            assert!(panes.command(&format!("pane dock {invalid}")).is_err());
+        }
+        assert_eq!(panes.layout(), &saved);
+        let reopened = Panes::new(&panes.store, None, None).unwrap();
+        assert_eq!(reopened.layout(), &saved);
+        panes.command("pane dock Pages above").unwrap();
+        let rows = panes.render(100, 24, &[]);
+        assert!(rows[0].contains("Pages"));
+        assert!(rows.iter().skip(1).any(|line| line.contains("main")));
+        panes.command("pane dock Chat above").unwrap();
+        let mut reopened = Panes::new(&panes.store, None, None).unwrap();
+        reopened.line(cells("page three"));
+        reopened.line(cells("chat two"));
+        let rows = reopened.render(100, 24, &[]);
+        assert!(rows[0].contains("Pages") && rows[0].contains("Chat"));
+        assert!(
+            rows.iter()
+                .any(|line| line.contains("page three") && line.contains("chat two"))
+        );
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

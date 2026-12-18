@@ -29,6 +29,10 @@ def check_argument_completion(listener, active, logs):
     wait_for(b"Page Inbox hidden")
     key(b"/pane reopen Pag\t\r")
     wait_for(b"Page Inbox reopened")
+    key(b"/pane dock Pag\tbe\t")
+    wait_for(b'/pane dock "Page Inbox" below')
+    key(b"\r")
+    wait_for(b"Page Inbox docked below")
 
     port = listener.getsockname()[1]
     key(f"/world add Home 127.0.0.1 {port} plain\r".encode())

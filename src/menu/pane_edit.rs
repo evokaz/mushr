@@ -42,6 +42,14 @@ pub(crate) fn targets(template: &str, panes: &Panes) -> Vec<String> {
     if template.starts_with("pane title ") {
         return panes.layout().pane_ids().map(str::to_owned).collect();
     }
+    if template.starts_with("pane dock ") {
+        return panes
+            .layout()
+            .pane_ids()
+            .filter(|&id| id != "main")
+            .map(str::to_owned)
+            .collect();
+    }
     Vec::new()
 }
 

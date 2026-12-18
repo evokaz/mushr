@@ -118,6 +118,13 @@ fn spec(cmd: &str) -> Option<(&'static str, Vec<Spec>)> {
             "pane split",
             vec![positional("Direction (h or v)"), optional("Name?")],
         ),
+        "pane dock <name> <left|right|above|below>" => (
+            "pane dock",
+            vec![
+                positional("Name"),
+                positional("Position (left, right, above or below)"),
+            ],
+        ),
         _ if cmd.starts_with("connect ") => {
             ("connect", vec![positional("World"), optional("Character?")])
         }
@@ -142,6 +149,7 @@ pub(super) fn choices(template: &str, label: &str) -> Option<&'static [&'static 
         "Log transcripts" => &["off", "on"],
         "Type (literal or regex)" => &["literal", "regex"],
         "Direction (h or v)" => &["h", "v"],
+        "Position (left, right, above or below)" => &["left", "right", "above", "below"],
         "Case (sensitive or insensitive)" => &["sensitive", "insensitive"],
         "Scope (global, world or character)" => &["global", "world", "character"],
         "Action" => mushr::controls::ACTIONS,
@@ -336,6 +344,24 @@ mod tests {
                 "move:Pages",
                 "bell"
             ]
+        );
+    }
+
+    #[test]
+    fn dock_form_builds_command() {
+        let template = "pane dock <name> <left|right|above|below>";
+        assert_eq!(
+            labels(template),
+            ["Name", "Position (left, right, above or below)"]
+        );
+        assert_eq!(
+            choices(template, "Position (left, right, above or below)"),
+            Some(["left", "right", "above", "below"].as_slice())
+        );
+        let command = command(template, &["Page Chat", "above"]).unwrap();
+        assert_eq!(
+            parse_command(&command).unwrap(),
+            ["pane", "dock", "Page Chat", "above"]
         );
     }
 

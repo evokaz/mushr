@@ -168,13 +168,54 @@ impl Layout {
         let Some(root) = self.root.take() else {
             return Err(LayoutError::PaneNotFound(target.to_owned()));
         };
-        let (root, found) = split_node(root, target, direction, new_pane.clone(), ratio);
+        let (root, found) = split_node(root, target, direction, new_pane, ratio, SplitSide::Second);
         self.root = Some(root);
         if found {
             Ok(())
         } else {
             Err(LayoutError::PaneNotFound(target.to_owned()))
         }
+    }
+
+    /// Move an existing pane next to an anchor. First means left or above,
+    /// and second means right or below. Failed moves leave the layout intact.
+    pub fn reposition(
+        &mut self,
+        pane: &str,
+        anchor: &str,
+        direction: SplitDirection,
+        side: SplitSide,
+    ) -> Result<(), LayoutError> {
+        if !self.contains(pane) {
+            return Err(LayoutError::PaneNotFound(pane.to_owned()));
+        }
+        if !self.contains(anchor) {
+            return Err(LayoutError::PaneNotFound(anchor.to_owned()));
+        }
+        if pane == anchor {
+            return Ok(());
+        }
+        let mut candidate = self.clone();
+        candidate.remove(pane)?;
+        let root = candidate.root.take().ok_or(LayoutError::Empty)?;
+        // Horizontal docking adds panes side by side to the existing edge row.
+        let mut root = root;
+        if direction == SplitDirection::Horizontal && dock_into_row(&mut root, anchor, pane, side) {
+            candidate.root = Some(root);
+            *self = candidate;
+            return Ok(());
+        }
+        let ratio = match side {
+            SplitSide::First => 0.3,
+            SplitSide::Second => 0.7,
+        };
+        let (root, found) = split_node(root, anchor, direction, pane.to_owned(), ratio, side);
+        if !found {
+            return Err(LayoutError::PaneNotFound(anchor.to_owned()));
+        }
+        candidate.root = Some(root);
+        *self = candidate;
+        Ok(())
     }
 
     /// Remove a pane, collapsing its parent split. Removing the last pane
@@ -304,23 +345,100 @@ fn ensure_unique_panes(node: &LayoutNode) -> Result<(), LayoutError> {
     Ok(())
 }
 
+// Find the closest horizontal split on the path to the anchor. Its
+// opposite child is the row at the requested edge.
+fn dock_into_row(node: &mut LayoutNode, anchor: &str, pane: &str, side: SplitSide) -> bool {
+    let LayoutNode::Split {
+        direction,
+        first,
+        second,
+        ..
+    } = node
+    else {
+        return false;
+    };
+    let anchor_in_first = first.contains(anchor);
+    if !anchor_in_first && !second.contains(anchor) {
+        return false;
+    }
+    let anchor_child = if anchor_in_first {
+        &mut **first
+    } else {
+        &mut **second
+    };
+    if dock_into_row(anchor_child, anchor, pane, side) {
+        return true;
+    }
+    let matching_edge = *direction == SplitDirection::Horizontal
+        && ((side == SplitSide::First && !anchor_in_first)
+            || (side == SplitSide::Second && anchor_in_first));
+    if !matching_edge {
+        return false;
+    }
+    let row = if side == SplitSide::First {
+        first
+    } else {
+        second
+    };
+    let mut panes = Vec::new();
+    collect_row((**row).clone(), &mut panes);
+    panes.push(LayoutNode::pane(pane));
+    **row = build_row(&panes);
+    true
+}
+
+fn collect_row(node: LayoutNode, panes: &mut Vec<LayoutNode>) {
+    match node {
+        LayoutNode::Split {
+            direction: SplitDirection::Vertical,
+            first,
+            second,
+            ..
+        } => {
+            collect_row(*first, panes);
+            collect_row(*second, panes);
+        }
+        other => panes.push(other),
+    }
+}
+
+fn build_row(panes: &[LayoutNode]) -> LayoutNode {
+    if panes.len() == 1 {
+        return panes[0].clone();
+    }
+    let middle = panes.len() / 2;
+    LayoutNode::Split {
+        direction: SplitDirection::Vertical,
+        ratio: middle as f32 / panes.len() as f32,
+        first: Box::new(build_row(&panes[..middle])),
+        second: Box::new(build_row(&panes[middle..])),
+    }
+}
+
 fn split_node(
     node: LayoutNode,
     target: &str,
     new_direction: SplitDirection,
     new_pane: PaneId,
     ratio: f32,
+    side: SplitSide,
 ) -> (LayoutNode, bool) {
     match node {
-        LayoutNode::Pane(id) if id == target => (
-            LayoutNode::Split {
-                direction: new_direction,
-                ratio,
-                first: Box::new(LayoutNode::Pane(id)),
-                second: Box::new(LayoutNode::Pane(new_pane)),
-            },
-            true,
-        ),
+        LayoutNode::Pane(id) if id == target => {
+            let (first, second) = match side {
+                SplitSide::First => (new_pane, id),
+                SplitSide::Second => (id, new_pane),
+            };
+            (
+                LayoutNode::Split {
+                    direction: new_direction,
+                    ratio,
+                    first: Box::new(LayoutNode::Pane(first)),
+                    second: Box::new(LayoutNode::Pane(second)),
+                },
+                true,
+            )
+        }
         LayoutNode::Pane(id) => (LayoutNode::Pane(id), false),
         LayoutNode::Split {
             direction: parent_direction,
@@ -328,7 +446,8 @@ fn split_node(
             first,
             second,
         } => {
-            let (first, found) = split_node(*first, target, new_direction, new_pane.clone(), ratio);
+            let (first, found) =
+                split_node(*first, target, new_direction, new_pane.clone(), ratio, side);
             if found {
                 return (
                     LayoutNode::Split {
@@ -340,7 +459,7 @@ fn split_node(
                     true,
                 );
             }
-            let (second, found) = split_node(*second, target, new_direction, new_pane, ratio);
+            let (second, found) = split_node(*second, target, new_direction, new_pane, ratio, side);
             (
                 LayoutNode::Split {
                     direction: parent_direction,
@@ -538,6 +657,171 @@ fn split_extent(total: u16, ratio: f32, minimum: u16) -> u16 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reposition_places_pane_on_each_side_of_anchor() {
+        for (direction, side, expected) in [
+            (
+                SplitDirection::Vertical,
+                SplitSide::First,
+                Rect {
+                    x: 0,
+                    y: 0,
+                    width: 24,
+                    height: 24,
+                },
+            ),
+            (
+                SplitDirection::Vertical,
+                SplitSide::Second,
+                Rect {
+                    x: 56,
+                    y: 0,
+                    width: 24,
+                    height: 24,
+                },
+            ),
+            (
+                SplitDirection::Horizontal,
+                SplitSide::First,
+                Rect {
+                    x: 0,
+                    y: 0,
+                    width: 80,
+                    height: 7,
+                },
+            ),
+            (
+                SplitDirection::Horizontal,
+                SplitSide::Second,
+                Rect {
+                    x: 0,
+                    y: 17,
+                    width: 80,
+                    height: 7,
+                },
+            ),
+        ] {
+            let mut layout = Layout::single("main");
+            layout
+                .split("main", SplitDirection::Vertical, "pages", 0.7)
+                .unwrap();
+            layout.reposition("pages", "main", direction, side).unwrap();
+            let rects = layout.rectangles(Rect {
+                x: 0,
+                y: 0,
+                width: 80,
+                height: 24,
+            });
+            assert_eq!(
+                rects.iter().find(|r| r.pane == "pages").unwrap().rect,
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn reposition_preserves_other_panes_and_is_atomic_on_error() {
+        let mut layout = Layout::single("main");
+        layout
+            .split("main", SplitDirection::Vertical, "pages", 0.7)
+            .unwrap();
+        layout
+            .split("pages", SplitDirection::Horizontal, "chat", 0.4)
+            .unwrap();
+        let before = layout.clone();
+        assert!(
+            layout
+                .reposition(
+                    "pages",
+                    "missing",
+                    SplitDirection::Vertical,
+                    SplitSide::First
+                )
+                .is_err()
+        );
+        assert_eq!(layout, before);
+        assert!(
+            layout
+                .reposition(
+                    "missing",
+                    "main",
+                    SplitDirection::Vertical,
+                    SplitSide::First
+                )
+                .is_err()
+        );
+        assert_eq!(layout, before);
+        layout
+            .reposition(
+                "pages",
+                "main",
+                SplitDirection::Horizontal,
+                SplitSide::First,
+            )
+            .unwrap();
+        let ids: Vec<_> = layout.pane_ids().collect();
+        assert_eq!(ids, vec!["pages", "main", "chat"]);
+    }
+
+    #[test]
+    fn docking_multiple_panes_shares_each_edge_row() {
+        let mut layout = Layout::single("main");
+        for pane in ["a", "b", "c", "d", "right"] {
+            layout
+                .split("main", SplitDirection::Vertical, pane, 0.7)
+                .unwrap();
+        }
+        layout
+            .reposition("right", "main", SplitDirection::Vertical, SplitSide::Second)
+            .unwrap();
+        for pane in ["a", "b"] {
+            layout
+                .reposition(pane, "main", SplitDirection::Horizontal, SplitSide::First)
+                .unwrap();
+        }
+        for pane in ["c", "d"] {
+            layout
+                .reposition(pane, "main", SplitDirection::Horizontal, SplitSide::Second)
+                .unwrap();
+        }
+        let area = Rect {
+            x: 0,
+            y: 0,
+            width: 120,
+            height: 40,
+        };
+        let rects = layout.rectangles(area);
+        let rect = |name| rects.iter().find(|r| r.pane == name).unwrap().rect;
+        let (a, b, c, d, main, right) = (
+            rect("a"),
+            rect("b"),
+            rect("c"),
+            rect("d"),
+            rect("main"),
+            rect("right"),
+        );
+        assert_eq!(a.y, b.y);
+        assert_eq!(a.height, b.height);
+        assert!(a.x < b.x);
+        assert!(a.y < main.y && main.y < c.y);
+        assert_eq!(c.y, d.y);
+        assert_eq!(c.height, d.height);
+        assert!(c.x < d.x);
+        assert!(right.x > main.x);
+        layout
+            .reposition("b", "main", SplitDirection::Horizontal, SplitSide::Second)
+            .unwrap();
+        let rects = layout.rectangles(area);
+        let rect = |name| rects.iter().find(|r| r.pane == name).unwrap().rect;
+        assert_eq!(rect("b").y, rect("c").y);
+        assert_eq!(rect("b").y, rect("d").y);
+        assert!(rect("a").y < rect("main").y);
+        assert_eq!(
+            Layout::from_json(&layout.to_json().unwrap()).unwrap(),
+            layout
+        );
+    }
 
     #[test]
     fn nested_splits_produce_rectangles_with_minimums() {
