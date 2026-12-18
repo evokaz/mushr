@@ -34,7 +34,7 @@ Moving past the top or bottom scrolls the pane, both before and during selection
 
 ## Menu navigation
 
-The menu opens at startup with Worlds selected. Press F2 to open it again. The sidebar lists Worlds, Connections, Panes, Automation, Settings, Help and Quit. Use Up and Down to move within the focused pane. Press Right to focus the actions or Left to return to the sidebar. Tab toggles between panes. Press Enter to select an action. Escape goes back or closes the menu. F3 opens the standalone Worlds list.
+When there are no [tabs to restore](profiles.md#reopening-worlds) and you start without an address, the menu opens with Worlds selected. Press F2 to open it again. The sidebar lists Worlds, Connections, Panes, Automation, Settings, Help and Quit. Use Up and Down to move within the focused pane. Press Right to focus the actions or Left to return to the sidebar. Tab toggles between panes. Press Enter to select an action. Escape goes back or closes the menu. F3 opens the standalone Worlds list.
 
 ## Backups and factory reset
 
@@ -44,7 +44,7 @@ Open **F2 → Settings**. Before importing or resetting, close other copies of m
 - **Import configuration backup** loads a file from this or another device. Enter its exact path, even for an older file without an extension, and confirm to replace the current configuration. Only import backups you trust, since they can include automatic login commands and triggers. Check any custom log paths on the new device.
 - **Reset to factory settings** permanently deletes all the configuration listed above and restores the defaults after confirmation.
 
-Import and reset both close all connections and clear command history. Neither command history nor transcript logs are included in backups. Existing transcript logs remain on disk.
+Import and reset both close all connections and clear remembered tabs and command history. Backups exclude remembered tabs, command history and transcript logs. Existing transcript logs remain on disk.
 
 ## Slash commands
 

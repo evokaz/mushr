@@ -888,15 +888,24 @@ impl App {
     }
 
     fn reconnect(&mut self) -> Result<()> {
+        let index = self.active;
         let session = self.current()?;
         let profile = session.profile.clone();
-        let _ = session.tx.try_send(Command::Close);
-        self.open(profile)
+        let target = session.target.clone();
+        self.open_target(profile, target, false)?;
+        let replacement = self.sessions.pop().unwrap();
+        let old = std::mem::replace(&mut self.sessions[index], replacement);
+        let _ = old.tx.try_send(Command::Close);
+        self.active = index;
+        self.save_open_sessions()
     }
     fn switch(&mut self, index: usize) {
         if let Some(s) = self.sessions.get_mut(index) {
             self.active = index;
-            s.unread = false
+            s.unread = false;
+            if let Err(e) = self.save_open_sessions() {
+                self.notice = e;
+            }
         }
     }
     fn action(&mut self, a: &str) -> Result<()> {
@@ -929,12 +938,16 @@ impl App {
             "prev" if n > 0 => self.switch((self.active + n - 1) % n),
             "next" if n > 0 => self.switch((self.active + 1) % n),
             "close" if n > 0 => {
-                self.sessions.remove(self.active);
+                let session = self.sessions.remove(self.active);
+                let _ = session.tx.try_send(Command::Close);
                 self.active = self.active.min(n.saturating_sub(2));
+                self.save_open_sessions()?;
             }
             "disconnect" => {
                 let s = self.current()?;
                 let _ = s.tx.try_send(Command::Close);
+                s.disconnected = true;
+                self.save_open_sessions()?;
             }
             "reconnect" => self.reconnect()?,
             "hide" => {
@@ -2357,6 +2370,11 @@ mod tests {
         let (tx, _) = mpsc::sync_channel(1);
         app.sessions.push(Session {
             id: 1,
+            target: SessionTarget::World {
+                world_id: "local".into(),
+                character_id: None,
+            },
+            disconnected: false,
             player: Player::new(&app.store, &profile).unwrap(),
             profile,
             panes: Panes::new(&app.store, None, None).unwrap(),

@@ -13,6 +13,14 @@ Use **List worlds** to see saved worlds with their characters underneath. Worlds
 
 Choose **Add character** or type `/character add`, select a saved world, then enter the character name and username. Press Escape in the form to return to the world list.
 
+## Reopening worlds
+
+Start mushr without a server address to reopen the tabs you left open when you quit. Mushr restores their order and the active tab, including Quick connect tabs. Giving a server address on the command line opens just that address.
+
+Restored connections use the current world and character settings, so **automatic login can send saved credentials at startup**. Mushr skips profiles that no longer exist. Use `/disconnect` to keep a tab offline until you use `/reconnect`, or `/close` to remove it. If a server was unreachable, mushr tries again on the next launch.
+
+The local `open-sessions.json` file records profile IDs or Quick connect addresses, connection preferences and the active tab. It excludes passwords, unsent input and scrollback.
+
 ## Editing and deleting profiles
 
 Press `e` in **List worlds** to edit the selected world or character, or use `/world edit` and `/character edit` to select entries through the command forms. Edit forms show the current values. **Confirm** saves only your changes. Escape discards the draft and returns to the picker. Use **Delete** in the edit form to remove that entry. The deletion prompt opens with **Cancel** selected.

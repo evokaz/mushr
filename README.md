@@ -6,7 +6,9 @@ A Rust terminal client for MUSH, MUD and MUX worlds. Each connection has its own
 
 Install a current stable Rust toolchain. Linux builds also need pkg-config and OpenSSL development headers. Run `cargo run --locked` in a UTF-8 terminal with VT support, or build an optimized binary with `cargo build --release --locked`.
 
-The menu opens with **Worlds** selected. Press Right, then choose **Quick connect** and enter a host and port. Enter `tls` in Security for certificate-verified TLS. Leaving Security blank uses plain TCP and sends traffic and passwords unencrypted. On the command line, use `tls://host:port` or `host:port`.
+On your first launch, the menu opens with **Worlds** selected. Press Right, then choose **Quick connect** and enter a host and port. Enter `tls` in Security for certificate-verified TLS. Leaving Security blank uses plain TCP and sends traffic and passwords unencrypted. On the command line, use `tls://host:port` or `host:port`.
+
+When you quit and start mushr again without an address, it [reopens your tabs](docs/profiles.md#reopening-worlds) and returns to the last active world. Use `/close` before quitting to leave a tab out.
 
 ## Save a world
 
@@ -51,7 +53,7 @@ Use **F2 → Settings** to [back up, import or reset your configuration](docs/co
 
 ## Development
 
-Run `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings` and `cargo test --locked -- --include-ignored`. The last command includes tests that listen on loopback. On Unix, build with `cargo build --locked` and run `python3 tests/terminal_smoke.py` and `python3 tests/sessions.py` to exercise the terminal against local mock worlds.
+Run `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings` and `cargo test --locked -- --include-ignored`. The last command includes tests that listen on loopback. On Unix, build with `cargo build --locked` and run `python3 tests/terminal_smoke.py`, `python3 tests/sessions.py` and `python3 tests/open_sessions.py` to exercise the terminal against local mock worlds.
 
 The application implements its own terminal interface, layout engine, Telnet state machine and automation. Platform bindings use libc and windows-sys. Unicode segmentation and width handle editing and display. The regex crate matches triggers, miniz_oxide handles zlib, and native-tls handles certificate verification. Serde derives and serde_json provide typed configuration and JSON support. The lockfile pins the dependency graph.
 

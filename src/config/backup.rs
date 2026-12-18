@@ -174,10 +174,13 @@ impl ConfigStore {
         let parent = fs::canonicalize(parent)?;
         if self.paths.root.exists() {
             let root = fs::canonicalize(&self.paths.root)?;
-            let managed_file = path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(|name| FILES.iter().any(|file| file.eq_ignore_ascii_case(name)));
+            let managed_file =
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| {
+                        OPEN_SESSIONS_FILE.eq_ignore_ascii_case(name)
+                            || FILES.iter().any(|file| file.eq_ignore_ascii_case(name))
+                    });
             if (parent == root && managed_file)
                 || parent.starts_with(root.join("layouts"))
                 || parent.starts_with(root.join("history"))
@@ -254,6 +257,10 @@ impl ConfigStore {
     ) -> io::Result<()> {
         let root = &self.paths.root;
         let mut names = config_names(root)?;
+        // Open tabs are local to this configuration and never travel in backups.
+        if regular(&root.join(OPEN_SESSIONS_FILE))? {
+            names.push(OPEN_SESSIONS_FILE.into());
+        }
         let history = self.paths.history_directory();
         if directory(&history)? {
             for entry in fs::read_dir(&history)? {

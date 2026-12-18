@@ -1,6 +1,6 @@
 use mushr::{
     ansi::{Cell, Parser},
-    config::{ConfigStore, Security, WorldProfile},
+    config::{ConfigStore, OpenSession, OpenSessions, Security, SessionTarget, WorldProfile},
     controls::{self, Controls, Key, Screen},
     input::InputBuffer,
     panes::{self, Panes},
@@ -37,6 +37,8 @@ enum Command {
 }
 struct Session {
     id: usize,
+    target: SessionTarget,
+    disconnected: bool,
     profile: Profile,
     player: Player,
     panes: Panes,
@@ -343,12 +345,117 @@ impl App {
         if tls {
             world.security = Security::Tls
         }
-        self.open(Profile {
-            world,
-            character: None,
-        })
+        let target = SessionTarget::Quick {
+            host: host.into(),
+            port,
+            tls,
+        };
+        self.open_target(
+            Profile {
+                world,
+                character: None,
+            },
+            target,
+            false,
+        )?;
+        self.save_open_sessions()
     }
     fn open(&mut self, p: Profile) -> Result<()> {
+        let target = SessionTarget::World {
+            world_id: p.world.id.clone(),
+            character_id: p.character.as_ref().map(|c| c.id.clone()),
+        };
+        self.open_target(p, target, false)?;
+        self.save_open_sessions()
+    }
+
+    fn save_open_sessions(&self) -> Result<()> {
+        let state = OpenSessions {
+            sessions: self
+                .sessions
+                .iter()
+                .map(|s| OpenSession {
+                    target: s.target.clone(),
+                    disconnected: s.disconnected,
+                })
+                .collect(),
+            active: self.active,
+        };
+        self.store
+            .save_open_sessions(&state)
+            .map_err(|e| format!("Could not save open worlds: {e}"))
+    }
+
+    fn restore_open_sessions(&mut self) -> Result<()> {
+        let state = self
+            .store
+            .load_open_sessions()
+            .map_err(|e| format!("Could not restore open worlds: {e}"))?;
+        let mut selected = None;
+        let mut errors = Vec::new();
+        let mut can_prune = true;
+        let worlds = self.store.load_worlds().map_err(|e| e.to_string());
+        for (index, entry) in state.sessions.into_iter().enumerate() {
+            let profile: Result<Option<Profile>> = match &entry.target {
+                SessionTarget::World {
+                    world_id,
+                    character_id,
+                } => worlds.as_ref().map_err(Clone::clone).map(|worlds| {
+                    let world = worlds.iter().find(|w| w.id == *world_id)?.clone();
+                    let character = match character_id {
+                        Some(id) => Some(world.characters.iter().find(|c| c.id == *id)?.clone()),
+                        None => None,
+                    };
+                    Some(Profile { world, character })
+                }),
+                SessionTarget::Quick { host, port, tls } if !host.is_empty() && *port != 0 => {
+                    let mut world =
+                        WorldProfile::new("quick", format!("{host}:{port}"), host, *port);
+                    if *tls {
+                        world.security = Security::Tls;
+                    }
+                    Ok(Some(Profile {
+                        world,
+                        character: None,
+                    }))
+                }
+                _ => Ok(None),
+            };
+            let result = match profile {
+                Ok(Some(p)) => self.open_target(p, entry.target, entry.disconnected),
+                Ok(None) => {
+                    errors.push("World or character unavailable".into());
+                    continue;
+                }
+                Err(e) => Err(e),
+            };
+            match result {
+                Ok(()) if index == state.active => selected = Some(self.active),
+                Ok(()) => (),
+                Err(e) => {
+                    can_prune = false;
+                    errors.push(e);
+                }
+            }
+        }
+        self.active = selected.unwrap_or(0);
+        if can_prune
+            && !errors.is_empty()
+            && let Err(e) = self.save_open_sessions()
+        {
+            errors.push(e);
+        }
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(format!(
+                "Some worlds could not be restored: {}",
+                errors.join("; ")
+            ))
+        }
+    }
+
+    fn open_target(&mut self, p: Profile, target: SessionTarget, disconnected: bool) -> Result<()> {
         let w = &p.world;
         let player = Player::new(&self.store, &p)?;
         let panes = Panes::new(
@@ -368,10 +475,14 @@ impl App {
         let events = self.tx.clone();
         let (width, height) = self.output_size();
         let _ = tx.try_send(Command::Resize(width, height));
-        thread::spawn(move || network::network(id, world, features, events, rx));
+        if !disconnected {
+            thread::spawn(move || network::network(id, world, features, events, rx));
+        }
         self.active = self.sessions.len();
         self.sessions.push(Session {
             id,
+            target,
+            disconnected,
             profile: p,
             player,
             panes,
@@ -384,7 +495,12 @@ impl App {
             hidden: false,
             secret: String::new(),
             unread: false,
-            info: "Connecting…".into(),
+            info: if disconnected {
+                "Disconnected"
+            } else {
+                "Connecting…"
+            }
+            .into(),
             room: String::new(),
             vitals: String::new(),
         });
@@ -480,7 +596,12 @@ fn main() -> io::Result<()> {
             app.notice = e
         }
     } else {
-        app.menu("Menu")
+        if let Err(e) = app.restore_open_sessions() {
+            app.notice = e;
+        }
+        if app.sessions.is_empty() {
+            app.menu("Menu");
+        }
     }
     thread::spawn(move || {
         let mut buf = [0; 4096];

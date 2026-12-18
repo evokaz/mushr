@@ -1,0 +1,138 @@
+"""Unix PTY regression test for restoring open worlds after quitting.
+
+Build with cargo build before running python3 tests/open_sessions.py.
+"""
+import contextlib
+import fcntl
+import os
+import pty
+import select
+import socket
+import struct
+import subprocess
+import tempfile
+import termios
+import time
+
+
+class Client:
+    def __init__(self, home, address=None):
+        self.master, self.slave = pty.openpty()
+        fcntl.ioctl(self.slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 90, 0, 0))
+        self.proc = subprocess.Popen(
+            ["target/debug/mushr"] + ([address] if address else []),
+            stdin=self.slave, stdout=self.slave, stderr=self.slave,
+            env=dict(os.environ, HOME=home, XDG_CONFIG_HOME=home),
+        )
+        self.output = bytearray()
+
+    def send(self, data):
+        os.write(self.master, data)
+
+    def wait_for(self, needle):
+        deadline = time.monotonic() + 6
+        while needle not in self.output and time.monotonic() < deadline:
+            if select.select([self.master], [], [], .1)[0]:
+                self.output.extend(os.read(self.master, 65536))
+        assert needle in self.output, (needle, self.output[-500:])
+        self.output.clear()
+
+    def command(self, command):
+        self.send(command.encode() + b"\r")
+
+    def quit(self):
+        self.send(b"\x03\x03")
+        deadline = time.monotonic() + 6
+        while self.proc.poll() is None and time.monotonic() < deadline:
+            if select.select([self.master], [], [], .1)[0]:
+                os.read(self.master, 65536)
+        assert self.proc.poll() == 0
+
+    def close(self):
+        if self.proc.poll() is None:
+            self.proc.kill()
+            self.proc.wait()
+        os.close(self.master)
+        os.close(self.slave)
+
+
+@contextlib.contextmanager
+def client(home, address=None):
+    instance = Client(home, address)
+    try:
+        yield instance
+    finally:
+        instance.close()
+
+
+def listener():
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    sock.listen()
+    sock.settimeout(6)
+    return sock
+
+
+with tempfile.TemporaryDirectory() as home, listener() as first, listener() as second:
+    with client(home) as app:
+        app.wait_for(b"Menu")
+        app.send(b"\x1b")
+        app.command(f"/world add First 127.0.0.1 {first.getsockname()[1]} plain")
+        app.wait_for(b"world added: first")
+        app.command(f"/world add Second 127.0.0.1 {second.getsockname()[1]} plain")
+        app.wait_for(b"world added: second")
+        app.command("/connect first")
+        with first.accept()[0] as first_session:
+            app.command("/connect second")
+            with second.accept()[0] as second_session:
+                second_session.sendall(b"Second ready\r\n")
+                app.wait_for(b"Second ready")
+                app.command("/switch 1")
+                app.command("first focus")
+                first_session.settimeout(6)
+                assert first_session.recv(256) == b"first focus\r\n"
+                app.quit()
+    with client(home) as app:
+        with first.accept()[0] as first_session, second.accept()[0] as second_session:
+            first_session.sendall(b"Restored first\r\n")
+            app.wait_for(b"Restored first")
+            app.command("restored focus")
+            first_session.settimeout(6)
+            assert first_session.recv(256) == b"restored focus\r\n"
+            app.command("/switch 2")
+            app.command("/close")
+            app.quit()
+    with client(home) as app:
+        with first.accept()[0] as first_session:
+            first_session.sendall(b"Only first restored\r\n")
+            app.wait_for(b"Only first restored")
+            assert not select.select([second], [], [], .3)[0]
+            app.quit()
+
+with tempfile.TemporaryDirectory() as home, listener() as quick:
+    address = f"127.0.0.1:{quick.getsockname()[1]}"
+    with client(home, address) as app:
+        with quick.accept()[0] as session:
+            session.sendall(b"Quick ready\r\n")
+            app.wait_for(b"Quick ready")
+            app.quit()
+    with client(home) as app:
+        with quick.accept()[0] as session:
+            session.sendall(b"Quick restored\r\n")
+            app.wait_for(b"Quick restored")
+            app.command("/disconnect")
+            app.quit()
+    with client(home) as app:
+        app.wait_for(b"Disconnected")
+        assert not select.select([quick], [], [], .3)[0]
+        app.command("/reconnect")
+        with quick.accept()[0] as session:
+            session.sendall(b"Quick reconnected\r\n")
+            app.wait_for(b"Quick reconnected")
+            app.command("/close")
+            app.quit()
+    with client(home) as app:
+        app.wait_for(b"Menu")
+        assert not select.select([quick], [], [], .3)[0]
+        app.quit()
+print("open sessions restored")

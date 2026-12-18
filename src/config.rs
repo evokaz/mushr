@@ -16,6 +16,7 @@ use std::{
 };
 
 pub const CONFIG_VERSION: u32 = 1;
+pub const OPEN_SESSIONS_FILE: &str = "open-sessions.json";
 
 mod backup;
 
@@ -226,6 +227,35 @@ pub struct ConfigFile<T> {
     pub data: T,
 }
 
+/// A locally opened connection. Saved worlds are resolved by ID on startup.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum SessionTarget {
+    World {
+        world_id: String,
+        character_id: Option<String>,
+    },
+    Quick {
+        host: String,
+        port: u16,
+        tls: bool,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct OpenSession {
+    pub target: SessionTarget,
+    #[serde(default)]
+    pub disconnected: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct OpenSessions {
+    pub sessions: Vec<OpenSession>,
+    #[serde(default)]
+    pub active: usize,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 pub struct CredentialsFile {
     pub credentials: BTreeMap<String, Credential>,
@@ -275,6 +305,27 @@ impl ConfigStore {
     }
     pub fn at_default_location() -> Self {
         Self::new(ConfigPaths::default_location())
+    }
+
+    pub fn load_open_sessions(&self) -> io::Result<OpenSessions> {
+        let path = self.paths.root.join(OPEN_SESSIONS_FILE);
+        if !path.exists() {
+            return Ok(OpenSessions::default());
+        }
+        let envelope: ConfigFile<OpenSessions> = read_json(&path)?;
+        check_version(envelope.version, &path)?;
+        Ok(envelope.data)
+    }
+
+    pub fn save_open_sessions(&self, sessions: &OpenSessions) -> io::Result<()> {
+        write_json_atomic(
+            &self.paths.root.join(OPEN_SESSIONS_FILE),
+            &ConfigFile {
+                version: CONFIG_VERSION,
+                data: sessions,
+            },
+            true,
+        )
     }
 
     pub fn load_appearance(&self) -> (u8, bool, u16, u16, u16) {

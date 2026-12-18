@@ -91,6 +91,7 @@ fn populate(store: &ConfigStore) {
         b"history",
     )
     .unwrap();
+    fs::write(store.paths.root.join("open-sessions.json"), b"local tabs").unwrap();
     fs::write(store.paths.logs_directory().join("town.log"), b"log").unwrap();
 }
 
@@ -105,7 +106,11 @@ fn backup_transfers_configuration_and_credentials() {
     target.ensure_directories().unwrap();
     fs::write(target.paths.history_directory().join("old.history"), b"old").unwrap();
     fs::write(target.paths.logs_directory().join("old.log"), b"keep").unwrap();
+    let tabs = target.paths.root.join("open-sessions.json");
+    assert!(target.export_backup(&tabs).is_err());
+    fs::write(&tabs, b"old tabs").unwrap();
     target.import_backup(&backup).unwrap();
+    assert!(!tabs.exists());
     assert_eq!(target.load_worlds().unwrap(), source.load_worlds().unwrap());
     assert_eq!(
         target.load_credentials().unwrap(),
@@ -154,6 +159,7 @@ fn reset_clears_configuration_and_history_preserving_logs_and_unrelated_files() 
     populate(&store);
     fs::write(store.paths.root.join("unrelated.txt"), b"keep").unwrap();
     store.factory_reset().unwrap();
+    assert!(!store.paths.root.join("open-sessions.json").exists());
     assert!(store.load_worlds().unwrap().is_empty());
     assert!(store.load_credentials().unwrap().credentials.is_empty());
     assert_eq!(store.load_settings().unwrap(), Default::default());
@@ -194,6 +200,7 @@ fn invalid_import_leaves_existing_configuration_intact() {
     fs::write(&invalid, b"{ invalid json").unwrap();
     assert!(store.import_backup(&invalid).is_err());
     for bad in [
+        serde_json::json!({"version": 1, "files": {"open-sessions.json": {}}}),
         serde_json::json!({"version": 999, "files": {}}),
         serde_json::json!({"version": 1, "files": {"layouts/../../outside.json": {}}}),
         serde_json::json!({"version": 1, "files": {"keybindings.json": {"mouse": "yes"}}}),
@@ -204,6 +211,10 @@ fn invalid_import_leaves_existing_configuration_intact() {
         assert!(store.import_backup(&invalid).is_err(), "{bad}");
     }
     assert!(!dir.0.join("outside.json").exists());
+    assert_eq!(
+        fs::read(store.paths.root.join("open-sessions.json")).unwrap(),
+        b"local tabs"
+    );
     assert_eq!(store.load_worlds().unwrap(), worlds);
     assert_eq!(store.load_credentials().unwrap(), credentials);
     assert!(
