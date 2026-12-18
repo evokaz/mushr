@@ -5,11 +5,11 @@ contain character entries that select a username and optional automatic login
 flow. Passwords are kept in the separate `credentials.json` file and are never
 written into a world profile.
 
-Open **Worlds** (F3) and choose **List worlds** to browse the world and character tree. Press Enter on a world or character to connect. Press `e` to edit the selected entry. Open **Settings** (F2 → Settings) for history, connection protocols, and a summary of saved settings. Use Tab or the Up and Down keys to move between form fields. Enter names with spaces directly and select **Confirm** to apply. The examples below show command syntax. When typing slash commands, enclose names containing spaces in double quotes.
+Open **Worlds** (F3) to browse the **Saved worlds** tree. Press Enter on a world or character to connect, or to open its tab if already connected. Press `e` to edit or Delete to delete the selected entry. Open **Settings** (F2 → Settings) for history and a summary of saved settings. Use Tab or the Up and Down keys to move between form fields. Enter names with spaces directly and select **Confirm** to apply. The examples below show command syntax. When typing slash commands, enclose names containing spaces in double quotes.
 
 In **Add world**, only Name, Host, and Port are required. You can set Login to **template** and enter a connection template, or choose **prompts** and enter the text the server displays for the username and password. Blank fields keep their defaults, including manual login and the prompt strings `name` and `password`.
 
-Use **List worlds** to see saved worlds with their characters underneath. Worlds without characters stay visible. Type `/character list` to list all characters, or `/character list <world>` to see IDs, names, and usernames for one world.
+The **Saved worlds** tree shows saved worlds with their characters underneath. Worlds without characters stay visible. Type `/character list` to list all characters, or `/character list <world>` to see IDs, names, and usernames for one world.
 
 Choose **Add character** or type `/character add`, select a saved world, then enter the character name and username. Press Escape in the form to return to the world list.
 
@@ -27,9 +27,7 @@ The local `open-sessions.json` file records profile IDs or Quick connect address
 
 ## Editing and deleting profiles
 
-Press `e` in **List worlds** to edit the selected world or character, or use `/world edit` and `/character edit` to select entries through the command forms. Edit forms show the current values. **Confirm** saves only your changes. Escape discards the draft and returns to the picker. Use **Delete** in the edit form to remove that entry. The deletion prompt opens with **Cancel** selected.
-
-In the protocol form, use Left and Right to select a world or type its name and press Tab. Switching worlds replaces the draft.
+Press `e` in **Saved worlds** to edit the selected world or character, or use `/world edit` and `/character edit` to select entries through the command forms. Edit forms show the current values. **Confirm** saves only your changes. Escape discards the draft and returns to the picker. Use **Delete** in the edit form to remove that entry. The deletion prompt opens with **Cancel** selected.
 
 ## World commands
 
@@ -98,9 +96,7 @@ colors and toggle the visibility of colors and recorded timestamps independently
 
 ## Connection protocols
 
-Open **Settings → Connection protocols** to configure GMCP and MCCP2 negotiation.
-Select a saved world, or `*` for the default. Both are enabled by default.
-World-specific settings take precedence. Changes apply to new connections.
+Configure GMCP and MCCP2 negotiation in **Add world** or **Edit world**. Both are enabled by default. Changes apply to new connections. The `/protocols` command can also set preferences for a saved world or `*` for the default. World-specific settings take precedence.
 
 ```text
 protocols * on on

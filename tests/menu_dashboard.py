@@ -58,7 +58,7 @@ with tempfile.TemporaryDirectory() as home:
         wait_for(b"Keyboard shortcuts", b"History settings")
         key(b"\x1b[C")  # First action in Settings
         time.sleep(0.15)
-        key(b"\x1b[B\x1b[B\r")
+        key(b"\x1b[B\r")
         wait_for(b"Primary", b"Secondary", b"Enter  Change")
         key(b"\x1b")  # Return from form
         time.sleep(0.2)
@@ -66,29 +66,25 @@ with tempfile.TemporaryDirectory() as home:
         time.sleep(0.2)
         key(b"\x1bOQ")  # Open dashboard at Worlds
         time.sleep(0.15)
-        key(b"\x1b[C\x1b[B\x1b[B\r")  # Add world
+        key(b"\x1b[C\x1b[B\r")  # Add world
         wait_for(b"Add world", b"Host", b"Port", b"Auto connect")
-        key(b"Menu Town\tmenu.example\t4201\t\x1b[C\t\x1b[C\t\t\t\t\t\r")
+        key(b"Menu Town\tmenu.example\t4201\t\x1b[C\t\x1b[C" + b"\t" * 7 + b"\r")
         wait_for(b"world added: menu-town")
         worlds, = Path(home).rglob("worlds.json")
         assert json.loads(worlds.read_text())["data"][0]["auto_connect"] is True
         time.sleep(0.15)
-        # Return to List worlds and edit the selected tree entry.
-        key(b"\x1b[A\r")
-        wait_for(b"Menu Town", b"List worlds")
+        # Edit the saved world directly in the tree.
+        key(b"\x1b[A")
+        wait_for(b"Menu Town")
         key(b"e")
         wait_for(b"menu.example", b"4201", b"Auto connect", b"Logging")
-        key(b" II" + b"\t" * 4 + b"\x1b[D" + b"\t" * 5 + b"\x1b[C")
+        key(b" II" + b"\t" * 4 + b"\x1b[D" + b"\t" * 7 + b"\x1b[C")
         wait_for(b"Directory", b"Filename")
         key(b"\t" * 7 + b"\r")
         wait_for(b"world updated: menu-town")
         assert not json.loads(worlds.read_text())["data"][0].get("auto_connect", False)
         time.sleep(0.15)
-        key(b"\r")  # Reopen List worlds
-        wait_for(b"List worlds", b"Menu Town II")
-        key(b"e")
-        wait_for(b"Edit world", b"[ Delete ]")
-        key(b"\x1b[A\x1b[C\r")  # Wrap to Confirm, then select Delete
+        key(b"\x1b[3~")  # Delete the selected world
         wait_for(b"Delete Menu Town II?", b"Cancel", b"Confirm delete")
         key(b"\x1b[B\r")  # Confirm delete
         wait_for(b"world deleted: menu-town")
@@ -97,7 +93,7 @@ with tempfile.TemporaryDirectory() as home:
         time.sleep(0.15)
         key(b"\x1b[B\x1b[B\x1b[B\x1b[B")  # Settings
         wait_for(b"Keyboard shortcuts")
-        key(b"\x1b[C\x1b[B\x1b[B\r")
+        key(b"\x1b[C\x1b[B\r")
         wait_for(b"Primary", b"Secondary", b"Enter  Change")
         key(b"+")  # Add an alternate binding to the first action
         time.sleep(0.15)

@@ -84,24 +84,11 @@ pub(super) fn network(
     let _ = tx.send(Event::Closed(id, message));
 }
 
-type Options = std::collections::BTreeMap<String, (bool, bool)>;
-fn settings(store: &ConfigStore) -> Result<Options> {
-    let path = store.paths.root.join("protocols.json");
-    if !path.try_exists().map_err(|e| e.to_string())? {
-        return Ok(Options::new());
-    }
-    serde_json::from_slice(&std::fs::read(path).map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())
-}
 pub(super) fn features(store: &ConfigStore, id: &str) -> Result<(bool, bool)> {
-    let map = settings(store)?;
-    Ok(*map
-        .get(id)
-        .or_else(|| map.get("*"))
-        .unwrap_or(&(true, true)))
+    mushr::config::protocols::features(store, id).map_err(|e| e.to_string())
 }
 pub(super) fn configure(store: &ConfigStore, args: &str) -> Result<String> {
-    let mut map = settings(store)?;
+    let mut map = mushr::config::protocols::load(store).map_err(|e| e.to_string())?;
     let parts = mushr::automation::parse_command(args).map_err(|e| e.to_string())?;
     let [id, gmcp, mccp] = parts.as_slice() else {
         return Err("Enter a world name or *, then on/off for GMCP and MCCP2".into());
@@ -114,7 +101,6 @@ pub(super) fn configure(store: &ConfigStore, args: &str) -> Result<String> {
     let worlds = store.load_worlds().map_err(|e| e.to_string())?;
     let id = mushr::profiles::world_id(&worlds, id)?;
     map.insert(id, (flag(gmcp)?, flag(mccp)?));
-    mushr::config::write_json_atomic(&store.paths.root.join("protocols.json"), &map, false)
-        .map_err(|e| e.to_string())?;
+    mushr::config::protocols::save(store, &map).map_err(|e| e.to_string())?;
     Ok("Protocol settings saved for new connections".into())
 }

@@ -45,11 +45,11 @@ In normal input, a leading slash reserves the line for mushr. Type `//who` to se
 - [Panes, triggers, aliases and rule inheritance](docs/panes.md)
 - [Keyboard shortcuts and mouse controls](docs/controls.md)
 
-Telnet negotiation includes NAWS, TTYPE, ECHO, SGA, GA and EOR handling. GMCP provides room and vitals information on compatible worlds. MCCP2 decompresses incoming traffic. In **Settings → Connection protocols**, choose a world name or `*` followed by GMCP and MCCP2 preferences, for example `home on off`. Changes apply to new connections.
+Telnet negotiation includes NAWS, TTYPE, ECHO, SGA, GA and EOR handling. GMCP provides room and vitals information on compatible worlds. MCCP2 decompresses incoming traffic. Configure GMCP and MCCP2 in **Worlds → Add world** or in the selected world’s edit form. Changes apply to new connections. The `/protocols` command also remains available.
 
 Configuration lives in `~/Library/Application Support/mushr` on macOS, `$XDG_CONFIG_HOME/mushr` (default `~/.config/mushr`) on Linux and `%APPDATA%\mushr` on Windows. Close the client before editing JSON by hand. Keep credentials, logs and history private.
 
-Use **F2 → Settings** to [back up, import or reset your configuration](docs/controls.md#backups-and-factory-reset). Backups contain saved passwords in plaintext.
+Use **F2 → Settings → Advanced** to [back up, import or reset your configuration](docs/controls.md#backups-and-factory-reset). Backups contain saved passwords in plaintext.
 
 ## Development
 

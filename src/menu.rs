@@ -21,7 +21,6 @@ enum Choice {
     Alias(String),
     Menu(&'static str),
     Action(String),
-    Connect(usize),
     WorldEntry(String, Option<String>),
     Switch(usize),
     Form(&'static str, &'static str),
@@ -369,19 +368,22 @@ impl App {
             .filter(|(label, _)| {
                 !matches!(
                     *label,
-                    "List characters" | "Delete world" | "Delete character"
+                    "List worlds" | "List characters" | "Delete world" | "Delete character"
                 )
             })
             .filter(|(label, _)| {
-                name != "Worlds" || !matches!(*label, "Edit character" | "History settings")
+                name != "Worlds"
+                    || !matches!(*label, "Edit world" | "Edit character" | "History settings")
             })
             .filter(|(_, template)| name != "Settings" || template.starts_with("settings "))
             .map(|&(label, template)| (label.into(), Form(label, template)));
         match name {
             "Worlds" => {
                 items.push(("Quick connect".into(), action("quick")));
-                for (i, (label, _)) in profiles::list(&self.store).iter().enumerate() {
-                    items.push((label.clone(), Connect(i)))
+                if let Ok(worlds) = self.store.load_worlds() {
+                    for (label, world, character) in profiles::world_tree(&worlds) {
+                        items.push((label, WorldEntry(world.into(), character.map(String::from))));
+                    }
                 }
                 items.extend(profile_items);
             }
@@ -408,10 +410,6 @@ impl App {
                 }
             }
             "Settings" => {
-                items.push((
-                    "Connection protocols".into(),
-                    Form("Connection protocols", slash::PROTOCOLS),
-                ));
                 items.push(("Appearance".into(), Menu("Appearance")));
                 items.push(("Keyboard shortcuts".into(), Menu("Keyboard shortcuts")));
                 for &(l, c) in controls::MENU {
@@ -538,14 +536,14 @@ impl App {
                 "Confirm action?",
                 vec![("Cancel".into(), Back), ("Confirm".into(), *c)],
             ),
-            Connect(i) => {
-                let (_, p) = profiles::list(&self.store)
-                    .into_iter()
-                    .nth(i)
-                    .ok_or("World unavailable")?;
-                self.open(p)?
-            }
             WorldEntry(id, character_id) => {
+                if let Some(index) = self.sessions.iter().position(|session| {
+                    session.connected && matches!(&session.target, SessionTarget::World { world_id, character_id: existing } if *world_id == id && *existing == character_id)
+                }) {
+                    self.overlay = None;
+                    self.switch(index);
+                    return Ok(());
+                }
                 let profile = self.saved_profile(&id, character_id.as_deref())?;
                 self.open(profile)?;
             }
@@ -704,7 +702,9 @@ impl App {
                     });
                 }
                 let mut fields = form::Form::for_app(cmd, self);
-                if cmd.starts_with("settings history ") {
+                if cmd.starts_with("world add ") {
+                    fields.set_protocol_defaults(network::features(&self.store, "*")?);
+                } else if cmd.starts_with("settings history ") {
                     fields.load_settings(&self.store)?;
                 }
                 self.overlay(label, vec![]);
@@ -880,9 +880,14 @@ impl App {
                 ],
             );
         } else {
+            let protocols = if character.is_none() {
+                network::features(&self.store, &world.id)?
+            } else {
+                (true, true)
+            };
             self.overlay(&title, vec![]);
             self.overlay.as_mut().unwrap().fields =
-                Some(form::Form::for_profile(cmd, world, character));
+                Some(form::Form::for_profile(cmd, world, character, protocols));
         }
         Ok(())
     }
@@ -1292,19 +1297,22 @@ impl App {
                 return Ok(());
             }
         }
-        if matches!(key, Key::Text('e'))
+        if (matches!(&key, Key::Text('e')) || matches!(&key, Key::Action(a) if a == "delete"))
             && let Some(o) = &self.overlay
+            && (!o.dashboard || !o.sidebar)
             && let Some((_, Choice::WorldEntry(id, character))) = o.items.get(o.index)
         {
             let profile = self.saved_profile(id, character.as_deref())?;
-            let edit = if character.is_some() {
-                "Edit character"
-            } else {
-                "Edit world"
+            let delete = matches!(&key, Key::Action(a) if a == "delete");
+            let label = match (delete, character.is_some()) {
+                (true, true) => "Delete character",
+                (true, false) => "Delete world",
+                (false, true) => "Edit character",
+                (false, false) => "Edit world",
             };
             let &(label, cmd) = profiles::MENU
                 .iter()
-                .find(|(label, _)| *label == edit)
+                .find(|(name, _)| *name == label)
                 .ok_or("Editor unavailable")?;
             return self.profile_form(label, cmd, &profile.world, profile.character.as_ref());
         }
@@ -1335,8 +1343,19 @@ impl App {
                         64 => o.index = o.index.saturating_sub(1),
                         65 => o.index = (o.index + 1).min(n - 1),
                         0 if *y >= first && *y < count + first => {
-                            let i = o.offset(count) + y - first;
-                            if i < n {
+                            let i = if matches!(o.title.as_str(), "Settings" | "Worlds")
+                                && !o.dashboard
+                            {
+                                let lines = dashboard_lines(o);
+                                lines
+                                    .get(dashboard_start(o, &lines, count) + y - first)
+                                    .and_then(|(index, _)| *index)
+                            } else {
+                                Some(o.offset(count) + y - first)
+                            };
+                            if let Some(i) = i
+                                && i < n
+                            {
                                 o.index = i;
                                 select = true
                             }
@@ -1441,7 +1460,7 @@ fn automation_command(template: &str) -> bool {
 fn dashboard_group(category: &str, label: &str, choice: &Choice) -> &'static str {
     match category {
         "Worlds" => match choice {
-            Choice::Connect(_) => "Saved worlds",
+            Choice::WorldEntry(..) => "Saved worlds",
             Choice::Form(_, _) | Choice::ProfileWorld(..) | Choice::ProfileCharacter(..) => {
                 "Manage profiles"
             }
@@ -1464,7 +1483,9 @@ fn dashboard_group(category: &str, label: &str, choice: &Choice) -> &'static str
             _ => "Rules",
         },
         "Settings" => {
-            if matches!(choice, Choice::Menu(_)) {
+            if matches!(choice, Choice::BackupPath(_) | Choice::FactoryReset) {
+                "Advanced"
+            } else if matches!(choice, Choice::Menu(_)) {
                 "Interface"
             } else {
                 "Configuration"
@@ -1539,7 +1560,7 @@ impl App {
             };
         }
         rows[height - 1] = clip(
-            "  ↑ ↓  Navigate     Enter  Select     /commands  Help",
+            "  ↑ ↓  Navigate    Enter  Connect    e  Edit    Del  Delete",
             width,
         );
     }
@@ -1722,6 +1743,8 @@ impl App {
         rows[height - 1] = clip(
             if o.sidebar {
                 "  ↑ ↓  Category    Tab / →  Actions    Esc  Back"
+            } else if matches!(o.items.get(o.index), Some((_, Choice::WorldEntry(..)))) {
+                "  Enter  Connect / Switch    e  Edit    Del  Delete    Esc  Back"
             } else {
                 "  ↑ ↓  Navigate    Enter  Select    Tab / ←  Categories    Esc  Back"
             },
@@ -1870,18 +1893,33 @@ impl App {
             } else {
                 rows[1] = format!("{accent}{}\x1b[0m", clip(&format!("  {}", o.title), w));
                 let n = h - 5;
-                let start = o.offset(n);
-                for (i, (label, _)) in o.filtered().iter().enumerate().skip(start).take(n) {
-                    let selected = i == o.index;
-                    let text = clip(
-                        &format!(" {} {}", if selected { "›" } else { " " }, label),
-                        w,
-                    );
-                    rows[i - start + 2] = if selected {
-                        format!("\x1b[7m{text}\x1b[0m")
-                    } else {
-                        text
-                    };
+                if matches!(o.title.as_str(), "Settings" | "Worlds") {
+                    let lines = dashboard_lines(o);
+                    let start = dashboard_start(o, &lines, n);
+                    for (row, (index, label)) in lines.iter().skip(start).take(n).enumerate() {
+                        let text = match index {
+                            None => format!("{accent}{}\x1b[0m", clip(&format!("  {label}"), w)),
+                            Some(i) if *i == o.index => {
+                                format!("\x1b[7m{}\x1b[0m", clip(&format!(" › {label}"), w))
+                            }
+                            Some(_) => clip(&format!("   {label}"), w),
+                        };
+                        rows[row + 2] = text;
+                    }
+                } else {
+                    let start = o.offset(n);
+                    for (i, (label, _)) in o.filtered().iter().enumerate().skip(start).take(n) {
+                        let selected = i == o.index;
+                        let text = clip(
+                            &format!(" {} {}", if selected { "›" } else { " " }, label),
+                            w,
+                        );
+                        rows[i - start + 2] = if selected {
+                            format!("\x1b[7m{text}\x1b[0m")
+                        } else {
+                            text
+                        };
+                    }
                 }
                 if let Some(cmd) = o.form {
                     let mut y = 2;
@@ -1921,6 +1959,8 @@ impl App {
                     status = if o.title == "Worlds" && self.sessions.is_empty() && o.back.is_none()
                     {
                         format!("/commands  Search commands     {}", hints())
+                    } else if matches!(o.items.get(o.index), Some((_, Choice::WorldEntry(..)))) {
+                        "Enter Connect / Switch · e Edit · Del Delete".into()
                     } else if o.history {
                         "Type to filter • Enter restores a command".into()
                     } else {
@@ -1945,7 +1985,7 @@ impl App {
                     } else if matches!(o.items.get(o.index), Some((_, Choice::Trigger(_)))) {
                         " Enter Edit · Del Delete · d Disable · e Enable · Shift ↑ ↓ Priority"
                     } else if matches!(o.items.get(o.index), Some((_, Choice::WorldEntry(..)))) {
-                        "  Enter  Connect    e  Edit    Esc  Back    ↑ ↓  Navigate"
+                        "  Enter  Connect / Switch    e  Edit    Del  Delete    Esc  Back"
                     } else {
                         "  ↑ ↓  Navigate     Enter  Select     Esc  Back"
                     };
@@ -2939,8 +2979,28 @@ mod tests {
     }
 
     #[test]
+    fn settings_mouse_skips_advanced_heading_and_opens_export() {
+        let (mut app, _rx, root) = test_app();
+        app.menu("Settings");
+        let rows = app.frame().0;
+        let heading = rows
+            .iter()
+            .position(|row| row.contains("Advanced"))
+            .unwrap();
+        app.key(Key::Mouse(5, heading, 0, false)).unwrap();
+        assert_eq!(app.overlay.as_ref().unwrap().title, "Settings");
+        app.key(Key::Mouse(5, heading + 1, 0, false)).unwrap();
+        assert!(matches!(
+            app.overlay.as_ref().unwrap().backup_path,
+            Some(BackupAction::Export)
+        ));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn world_fields_require_confirmation_and_preserve_spaces() {
         let (mut app, _rx, root) = test_app();
+        network::configure(&app.store, "* off on").unwrap();
         app.menu("Worlds");
         let (label, cmd) = profiles::MENU[1];
         app.choose(Choice::Form(label, cmd)).unwrap();
@@ -2970,6 +3030,15 @@ mod tests {
             mushr::config::LoginMode::Manual
         );
         assert_eq!(profiles::list(&app.store)[0].0, "My World");
+        assert_eq!(
+            network::features(&app.store, "my-world").unwrap(),
+            (false, true)
+        );
+        network::configure(&app.store, "* on on").unwrap();
+        assert_eq!(
+            network::features(&app.store, "my-world").unwrap(),
+            (true, true)
+        );
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -2993,6 +3062,10 @@ mod tests {
             app.key(Key::Paste(value.into())).unwrap();
             app.key(action("enter")).unwrap();
         }
+        assert!(app.frame().0.join("").contains("Connection protocols"));
+        app.key(action("right")).unwrap(); // Disable GMCP.
+        app.key(action("enter")).unwrap();
+        app.key(action("enter")).unwrap();
         assert!(profiles::list(&app.store).is_empty());
         app.key(action("enter")).unwrap();
         let world = app.store.load_worlds().unwrap().remove(0);
@@ -3001,6 +3074,27 @@ mod tests {
         assert_eq!(world.connect_template.as_deref(), Some("connect $username"));
         assert_eq!(world.username_prompt, "Name please");
         assert_eq!(world.password_prompt, "Secret");
+        assert_eq!(
+            network::features(&app.store, &world.id).unwrap(),
+            (false, true)
+        );
+        submit(&mut app, r#"/world edit "My World""#).unwrap();
+        let screen = app.frame().0;
+        assert!(
+            screen
+                .iter()
+                .any(|row| row.contains("GMCP") && row.contains("‹ off ›"))
+        );
+        for _ in 0..10 {
+            app.key(action("down")).unwrap();
+        }
+        for key in ["right", "down", "down", "enter"] {
+            app.key(action(key)).unwrap();
+        }
+        assert_eq!(
+            network::features(&app.store, &world.id).unwrap(),
+            (false, false)
+        );
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -3159,7 +3253,7 @@ mod tests {
         for _ in 0..3 {
             app.key(action("right")).unwrap();
         }
-        for _ in 0..4 {
+        for _ in 0..6 {
             app.key(action("tab")).unwrap();
         }
         app.key(action("enter")).unwrap();

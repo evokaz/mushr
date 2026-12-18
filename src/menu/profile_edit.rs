@@ -77,6 +77,7 @@ impl Form {
         template: &'static str,
         world: &WorldProfile,
         character: Option<&CharacterProfile>,
+        protocols: (bool, bool),
     ) -> Self {
         let security = match world.security {
             Security::Plain => "plain",
@@ -120,6 +121,8 @@ impl Form {
                     world.connect_template.clone().unwrap_or_default(),
                     world.username_prompt.clone(),
                     world.password_prompt.clone(),
+                    protocol_flag(protocols.0).into(),
+                    protocol_flag(protocols.1).into(),
                 ],
             )
         };
@@ -158,7 +161,12 @@ mod tests {
     #[test]
     fn world_auto_connect_is_visible_and_editable() {
         let world = WorldProfile::new("home", "Home", "localhost", 4201);
-        let form = Form::for_profile("world edit <world> <field=value> ...", &world, None);
+        let form = Form::for_profile(
+            "world edit <world> <field=value> ...",
+            &world,
+            None,
+            (true, true),
+        );
         assert_eq!(form.fields[4].0, "Auto connect (on or off)?");
         assert_eq!(form.fields[4].1.text(), "off");
         let mut values: Vec<String> = form
@@ -188,6 +196,7 @@ mod tests {
             "character edit <world> <character> <field=value> ...",
             &world,
             Some(&character),
+            (true, true),
         );
         let profile = form.profile.as_ref().unwrap();
         let mut values = profile
@@ -226,7 +235,12 @@ mod tests {
     #[test]
     fn world_logging_changes_are_emitted_with_profile_fields() {
         let world = WorldProfile::new("world", "World", "example.org", 4201);
-        let form = Form::for_profile("world edit <world> <field=value> ...", &world, None);
+        let form = Form::for_profile(
+            "world edit <world> <field=value> ...",
+            &world,
+            None,
+            (true, true),
+        );
         let profile = form.profile.as_ref().unwrap();
         let mut values = profile
             .original
@@ -250,7 +264,12 @@ mod tests {
     #[test]
     fn logging_heading_and_options_follow_the_toggle() {
         let world = WorldProfile::new("world", "World", "example.org", 4201);
-        let mut form = Form::for_profile("world edit <world> <field=value> ...", &world, None);
+        let mut form = Form::for_profile(
+            "world edit <world> <field=value> ...",
+            &world,
+            None,
+            (true, true),
+        );
         let toggle = form
             .fields
             .iter()
@@ -259,7 +278,7 @@ mod tests {
         form.fields[toggle].1.set_text("off");
         assert_eq!(form.visible_fields().last(), Some(&toggle));
         let rows = form.display_rows();
-        assert_eq!(rows.iter().filter(|row| row.is_none()).count(), 1);
+        assert!(rows.contains(&FormRow::Heading("  Connection protocols")));
         let mut frame = vec![String::new(); 24];
         form.draw(&mut frame, 80, "\x1b[32m");
         assert!(frame.iter().any(|row| row == "\x1b[32m  Logging\x1b[0m"));
@@ -270,14 +289,22 @@ mod tests {
             .iter()
             .position(|&i| i == toggle)
             .unwrap();
-        assert_eq!(form.display_rows()[form.focus + 1], Some(form.focus));
+        assert_eq!(
+            form.display_rows()[form.focus + 2],
+            FormRow::Field(form.focus)
+        );
     }
 
     #[test]
     fn world_edit_only_emits_changed_fields() {
         let mut world = WorldProfile::new("stable", "My World", "example.org", 4201);
         world.security = Security::Tls;
-        let form = Form::for_profile("world edit <world> <field=value> ...", &world, None);
+        let form = Form::for_profile(
+            "world edit <world> <field=value> ...",
+            &world,
+            None,
+            (true, true),
+        );
         assert_eq!(form.fields[0].1.text(), "My World");
         assert_eq!(form.fields[3].1.text(), "tls");
         let profile = form.profile.as_ref().unwrap();
@@ -310,6 +337,7 @@ mod tests {
             "character edit <world> <character> <field=value> ...",
             &world,
             Some(&character),
+            (true, true),
         );
         let profile = form.profile.as_ref().unwrap();
         let mut values = form

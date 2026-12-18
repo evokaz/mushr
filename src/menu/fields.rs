@@ -20,6 +20,8 @@ fn spec(cmd: &str) -> Option<(&'static str, Vec<Spec>)> {
                 keyed("Template?", "template"),
                 keyed("Username prompt?", "username-prompt"),
                 keyed("Password prompt?", "password-prompt"),
+                keyed("GMCP (on or off)", "gmcp"),
+                keyed("MCCP2 (on or off)", "mccp2"),
             ],
         ),
         "world edit <world> <field=value> ..." => (
@@ -35,6 +37,8 @@ fn spec(cmd: &str) -> Option<(&'static str, Vec<Spec>)> {
                 keyed("Template?", "template"),
                 keyed("Username prompt?", "username-prompt"),
                 keyed("Password prompt?", "password-prompt"),
+                keyed("GMCP (on or off)", "gmcp"),
+                keyed("MCCP2 (on or off)", "mccp2"),
                 keyed("Log transcripts", "logging"),
                 keyed("Directory?", "directory"),
                 keyed("Filename?", "filename"),
@@ -381,14 +385,26 @@ mod tests {
         let cmd = "world add <name> <host> <port> [plain|tls]";
         let result = command(
             cmd,
-            &["My World", "example.org", "4201", "tls", "", "", "", "", ""],
+            &[
+                "My World",
+                "example.org",
+                "4201",
+                "tls",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+            ],
         )
         .unwrap();
         assert_eq!(
             parse_command(&result).unwrap(),
             ["world", "add", "My World", "example.org", "4201", "tls"]
         );
-        assert!(command(cmd, &["", "host", "4201", "", "", "", "", "", ""]).is_err());
+        assert!(command(cmd, &["", "host", "4201", "", "", "", "", "", "", "", ""]).is_err());
     }
 
     #[test]
@@ -406,6 +422,8 @@ mod tests {
                 "",
                 "Your name?",
                 "Password please",
+                "off",
+                "on",
             ],
         )
         .unwrap();
@@ -419,13 +437,27 @@ mod tests {
                 "4201",
                 "login=prompts",
                 "username-prompt=Your name?",
-                "password-prompt=Password please"
+                "password-prompt=Password please",
+                "gmcp=off",
+                "mccp2=on"
             ]
         );
         assert!(
             command(
                 cmd,
-                &["Town", "example.org", "4201", "invalid", "", "", "", "", ""]
+                &[
+                    "Town",
+                    "example.org",
+                    "4201",
+                    "invalid",
+                    "",
+                    "",
+                    "",
+                    "",
+                    "",
+                    "",
+                    ""
+                ]
             )
             .is_err()
         );

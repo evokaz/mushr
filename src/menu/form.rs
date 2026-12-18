@@ -10,6 +10,12 @@ mod profile_edit;
 #[path = "settings_edit.rs"]
 mod settings_edit;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FormRow {
+    Heading(&'static str),
+    Field(usize),
+}
+
 enum PasswordView {
     Hidden,
     Visible,
@@ -56,6 +62,10 @@ pub(super) fn trigger_actions(rule: &mushr::automation::TriggerRule) -> Vec<Stri
             }
         })
         .collect()
+}
+
+fn protocol_flag(enabled: bool) -> &'static str {
+    if enabled { "on" } else { "off" }
 }
 
 impl Form {
@@ -114,6 +124,11 @@ impl Form {
             form.fields[4].1.set_text("off");
         }
         form
+    }
+
+    pub(super) fn set_protocol_defaults(&mut self, (gmcp, mccp2): (bool, bool)) {
+        self.fields[9].1.set_text(protocol_flag(gmcp));
+        self.fields[10].1.set_text(protocol_flag(mccp2));
     }
 
     pub(super) fn for_character_add(template: &'static str, world: &WorldProfile) -> Self {
@@ -323,13 +338,17 @@ impl Form {
     }
 
     // A heading occupies a display row without taking keyboard focus.
-    fn display_rows(&self) -> Vec<Option<usize>> {
+    fn display_rows(&self) -> Vec<FormRow> {
         let mut rows = Vec::new();
         for (focus, index) in self.visible_fields().into_iter().enumerate() {
-            if self.fields[index].0 == "Log transcripts" {
-                rows.push(None);
+            match self.fields[index].0 {
+                "Log transcripts" => rows.push(FormRow::Heading("  Logging")),
+                "GMCP (on or off)" if self.template.starts_with("world ") => {
+                    rows.push(FormRow::Heading("  Connection protocols"));
+                }
+                _ => {}
             }
-            rows.push(Some(focus));
+            rows.push(FormRow::Field(focus));
         }
         rows
     }
@@ -347,7 +366,7 @@ impl Form {
         let rows = self.display_rows();
         let position = rows
             .iter()
-            .position(|&row| row == Some(self.focus))
+            .position(|&row| row == FormRow::Field(self.focus))
             .unwrap_or(rows.len());
         (position + 1).saturating_sub(height - 4)
     }
@@ -465,7 +484,7 @@ impl Form {
             Key::Mouse(x, y, 0, false) if height >= 6 && (2..height - 2).contains(&y) => {
                 let index = self.start(height) + y - 2;
                 let rows = self.display_rows();
-                if let Some(Some(focus)) = rows.get(index) {
+                if let Some(FormRow::Field(focus)) = rows.get(index) {
                     self.focus = *focus;
                 } else if index == rows.len() {
                     if (2..13).contains(&x) {
@@ -511,15 +530,11 @@ impl Form {
             .min(width / 2);
         for (y, row) in rows.iter_mut().enumerate().take(height - 2).skip(2) {
             let i = start + y - 2;
-            let selected =
-                display.get(i).copied().unwrap_or(Some(visible.len())) == Some(self.focus);
-            if let Some(None) = display.get(i) {
-                *row = format!("{accent}{}\x1b[0m", clip("  Logging", width));
-            } else if let Some(index) = display
-                .get(i)
-                .and_then(|focus| focus.and_then(|f| visible.get(f)))
-            {
-                let index = *index;
+            if let Some(FormRow::Heading(title)) = display.get(i) {
+                *row = format!("{accent}{}\x1b[0m", clip(title, width));
+            } else if let Some(&FormRow::Field(focus)) = display.get(i) {
+                let selected = focus == self.focus;
+                let index = visible[focus];
                 let (label, editor) = &self.fields[index];
                 let prefix = format!(
                     "{} {} │ ",
@@ -721,6 +736,13 @@ impl App {
             values[1] = values[0];
         }
         let template = form.template;
+        if template.starts_with("world add ") {
+            // Leave untouched defaults inherited from the wildcard preference.
+            let (gmcp, mccp2) = network::features(&self.store, "*")?;
+            if values[9..] == [protocol_flag(gmcp), protocol_flag(mccp2)] {
+                values[9..].fill("");
+            }
+        }
         let command = if let Some(original) = &form.alias_original {
             if values.len() != 2 || values[0].trim().is_empty() || values[1].trim().is_empty() {
                 return Err("Name and template are required".into());

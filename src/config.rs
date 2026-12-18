@@ -6,6 +6,8 @@
 //! temporary file and rename, which keeps a completed previous file available when
 //! a process is interrupted during a save.
 
+pub mod protocols;
+
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
     collections::BTreeMap,

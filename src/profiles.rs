@@ -282,6 +282,60 @@ fn catalog_error(error: CatalogError) -> String {
     error.to_string()
 }
 
+// Keep protocol preferences in their existing file so older configurations
+// and the protocols command continue to work.
+fn world_protocol_fields(
+    store: &ConfigStore,
+    id: &str,
+    fields: &[String],
+) -> Result<
+    (
+        Vec<String>,
+        Option<crate::config::protocols::ProtocolOptions>,
+    ),
+    String,
+> {
+    use crate::config::protocols;
+    let mut remaining = Vec::new();
+    let mut gmcp = None;
+    let mut mccp = None;
+    for field in fields {
+        match field.split_once('=') {
+            Some(("gmcp", value)) => gmcp = Some(parse_bool(value)?),
+            Some(("mccp2", value)) => mccp = Some(parse_bool(value)?),
+            _ => remaining.push(field.clone()),
+        }
+    }
+    if gmcp.is_none() && mccp.is_none() {
+        return Ok((remaining, None));
+    }
+    let mut options = protocols::load(store).map_err(|e| e.to_string())?;
+    let current = protocols::effective(&options, id);
+    options.insert(
+        id.to_owned(),
+        (gmcp.unwrap_or(current.0), mccp.unwrap_or(current.1)),
+    );
+    Ok((remaining, Some(options)))
+}
+
+fn save_catalog_with_protocols(
+    store: &ConfigStore,
+    original: &WorldCatalog,
+    updated: &WorldCatalog,
+    protocols: Option<crate::config::protocols::ProtocolOptions>,
+) -> Result<(), String> {
+    save_catalog(store, updated)?;
+    if let Some(options) = protocols
+        && let Err(error) = crate::config::protocols::save(store, &options)
+    {
+        return match save_catalog(store, original) {
+            Ok(()) => Err(error.to_string()),
+            Err(rollback) => Err(format!("{error}; could not restore worlds: {rollback}")),
+        };
+    }
+    Ok(())
+}
+
 fn manage_world(store: &ConfigStore, args: &[String]) -> Result<String, String> {
     let Some(action) = args.first().map(String::as_str) else {
         return Err("world requires list, add, edit, or delete".into());
@@ -311,9 +365,11 @@ fn manage_world(store: &ConfigStore, args: &[String]) -> Result<String, String> 
                 world.security = parse_security(security)?;
                 fields = &fields[1..];
             }
-            let world = apply_world_fields(world, fields)?;
+            let original = catalog.clone();
+            let (fields, protocols) = world_protocol_fields(store, &world.id, fields)?;
+            let world = apply_world_fields(world, &fields)?;
             catalog.add(world).map_err(catalog_error)?;
-            save_catalog(store, &catalog)?;
+            save_catalog_with_protocols(store, &original, &catalog, protocols)?;
             Ok(format!("world added: {}", args[1]))
         }
         "edit" => {
@@ -324,17 +380,22 @@ fn manage_world(store: &ConfigStore, args: &[String]) -> Result<String, String> 
             let Some(existing) = catalog.get(id).cloned() else {
                 return Err(format!("world not found: {id}"));
             };
-            let world = apply_world_fields(existing, &args[2..])?;
+            let original = catalog.clone();
+            let (fields, protocols) = world_protocol_fields(store, id, &args[2..])?;
+            let world = apply_world_fields(existing, &fields)?;
             catalog.replace(world).map_err(catalog_error)?;
-            save_catalog(store, &catalog)?;
+            save_catalog_with_protocols(store, &original, &catalog, protocols)?;
             Ok(format!("world updated: {id}"))
         }
         "delete" => {
             let Some(id) = args.get(1) else {
                 return Err("usage: world delete <world>".into());
             };
+            let original = catalog.clone();
             catalog.delete(id).map_err(catalog_error)?;
-            save_catalog(store, &catalog)?;
+            let mut options = crate::config::protocols::load(store).map_err(|e| e.to_string())?;
+            let protocols = options.remove(id).map(|_| options);
+            save_catalog_with_protocols(store, &original, &catalog, protocols)?;
             Ok(format!("world deleted: {id}"))
         }
         _ => Err("world requires list, add, edit, or delete".into()),
@@ -1107,6 +1168,26 @@ mod tests {
         let worlds = store.load_worlds().unwrap();
         assert!(worlds.iter().find(|w| w.id == "home").unwrap().auto_connect);
         assert!(!worlds.iter().find(|w| w.id == "away").unwrap().auto_connect);
+        let _ = fs::remove_dir_all(store.paths.root);
+    }
+
+    #[test]
+    fn world_protocols_preserve_legacy_defaults_and_validate_before_saving() {
+        use crate::config::protocols;
+        let store = store("world-protocols");
+        let mut defaults = protocols::ProtocolOptions::new();
+        defaults.insert("*".into(), (false, true));
+        protocols::save(&store, &defaults).unwrap();
+        manage(&store, "world add Home localhost 4201 gmcp=on").unwrap();
+        assert_eq!(protocols::features(&store, "home").unwrap(), (true, true));
+        manage(&store, "world edit Home mccp2=off").unwrap();
+        assert_eq!(protocols::features(&store, "home").unwrap(), (true, false));
+        assert!(manage(&store, "world edit Home gmcp=off port=0").is_err());
+        assert!(manage(&store, "world edit Home gmcp=invalid").is_err());
+        assert_eq!(protocols::features(&store, "home").unwrap(), (true, false));
+        manage(&store, "world delete Home").unwrap();
+        manage(&store, "world add Home localhost 4201").unwrap();
+        assert_eq!(protocols::features(&store, "home").unwrap(), (false, true));
         let _ = fs::remove_dir_all(store.paths.root);
     }
 

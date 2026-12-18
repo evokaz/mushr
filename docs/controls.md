@@ -34,11 +34,11 @@ Moving past the top or bottom scrolls the pane, both before and during selection
 
 ## Menu navigation
 
-When there are no [tabs to restore](profiles.md#reopening-worlds) and you start without an address, the menu opens with Worlds selected. Press F2 to open it again. The sidebar lists Worlds, Connections, Panes, Automation, Settings, Help and Quit. Use Up and Down to move within the focused pane. Press Right to focus the actions or Left to return to the sidebar. Tab toggles between panes. Press Enter to select an action. Escape goes back or closes the menu. F3 opens the standalone Worlds list.
+When there are no [tabs to restore](profiles.md#reopening-worlds) and you start without an address, the menu opens with Worlds selected. Press F2 to open it again. The sidebar lists Worlds, Connections, Panes, Automation, Settings, Help and Quit. Use Up and Down to move within the focused pane. Press Right to focus the actions or Left to return to the sidebar. Tab toggles between panes. Press Enter to select an action. Escape goes back or closes the menu. F3 opens the standalone Worlds menu. In **Saved worlds**, press Enter to connect or focus an existing connection, `e` to edit, or Delete to delete the selected entry.
 
 ## Backups and factory reset
 
-Open **F2 → Settings**. Before importing or resetting, close other copies of mushr and export a backup if you want to keep your current setup.
+Open **F2 → Settings → Advanced**. Before importing or resetting, close other copies of mushr and export a backup if you want to keep your current setup.
 
 - **Export configuration backup** saves worlds, characters, passwords, triggers, aliases, pane layouts, shortcuts, appearance and other settings in one JSON file. Press **Tab** in the empty path field to use `~/mushr-backup.json`, or enter a folder or filename. A folder uses `mushr-backup.json` inside it. A filename without an extension gets `.json` automatically. Check the **Save as** preview before pressing **Enter**. Existing files are protected from overwriting. **Saved passwords are in plaintext.** Keep the file private and transfer it securely.
 - **Import configuration backup** loads a file from this or another device. Enter its exact path, even for an older file without an extension, and confirm to replace the current configuration. Only import backups you trust, since they can include automatic login commands and triggers. Check any custom log paths on the new device.
