@@ -215,6 +215,7 @@ fn generic(cmd: &str) -> Option<(&str, Vec<&'static str>)> {
             "<title>" => "Title",
             "<ratio>" => "Ratio",
             "<rows>" => "Rows",
+            "<columns>" => "Columns",
             "<number>" => "Number",
             "<cyan|green|magenta|blue>" => "Color",
             _ => return None,

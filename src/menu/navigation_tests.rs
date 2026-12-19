@@ -579,11 +579,48 @@ fn clear_saved_scrollback_requires_confirmation() {
 }
 
 #[test]
+fn appearance_dimension_forms_render_on_enter() {
+    let (mut app, _rx, root) = test_app();
+    app.menu("Appearance");
+    for (label, initial, value) in [
+        ("Input height", "1", "3"),
+        ("Input width", "80", "72"),
+        ("Output width", "80", "95"),
+    ] {
+        let page = app.overlay.as_mut().unwrap();
+        page.index = page
+            .items
+            .iter()
+            .position(|(text, _)| text.starts_with(label))
+            .unwrap();
+        app.key(action("enter")).unwrap();
+        let (rows, cursor) = app.frame();
+        assert!(rows[1].contains(label));
+        assert!(rows[cursor.unwrap().1].contains(initial));
+        for _ in initial.chars() {
+            app.key(action("backspace")).unwrap();
+        }
+        for ch in value.chars() {
+            app.key(Key::Text(ch)).unwrap();
+        }
+        app.key(action("enter")).unwrap();
+        app.frame();
+        app.key(action("enter")).unwrap();
+        let page = app.overlay.as_ref().unwrap();
+        assert_eq!(page.title, "Appearance");
+        assert!(page.items[page.index].0.contains(value));
+    }
+    let (_, _, height, output, input, ..) = app.store.load_appearance();
+    assert_eq!((height, input, output), (3, 72, 95));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn nested_form_returns_to_appearance_and_keeps_settings_parent() {
     let (mut app, _rx, root) = test_app();
     app.menu("Settings");
     open_form(&mut app, "Appearance");
-    open_form(&mut app, "Input height");
+    open_form(&mut app, "Input height  1 row");
     app.key(action("backspace")).unwrap();
     app.key(Key::Text('3')).unwrap();
     app.key(action("tab")).unwrap();
@@ -591,7 +628,23 @@ fn nested_form_returns_to_appearance_and_keeps_settings_parent() {
     assert_eq!(app.input_height, 3);
     let menu = app.overlay.as_ref().unwrap();
     assert_eq!(menu.title, "Appearance");
-    assert_eq!(menu.items[menu.index].0, "Input height");
+    assert_eq!(menu.items[menu.index].0, "Input height  3 rows");
+    for label in [
+        "Input height  3 rows",
+        "Input width   80 columns",
+        "Output width  80 columns",
+    ] {
+        for key in ["left", "right"] {
+            app.key(action(key)).unwrap();
+            let menu = app.overlay.as_ref().unwrap();
+            assert_eq!(menu.items[menu.index].0, label);
+            assert_eq!(
+                (app.input_height, app.input_width, app.output_width),
+                (3, 80, 80)
+            );
+        }
+        app.key(action("down")).unwrap();
+    }
     app.key(action("esc")).unwrap();
     assert_eq!(app.overlay.as_ref().unwrap().title, "Settings");
     std::fs::remove_dir_all(root).unwrap();

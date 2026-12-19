@@ -561,18 +561,32 @@ impl App {
                     let state = if enabled { "On" } else { "Off" };
                     items.push((format!("{label:<13} {state:<3}"), Visibility(command)));
                 }
-                items.push((
-                    "Input height".into(),
-                    Form("Input height", "input height <rows>"),
-                ));
-                items.push((
-                    "Input width".into(),
-                    Form("Input width", "input width <columns>"),
-                ));
-                items.push((
-                    "Output width".into(),
-                    Form("Output width", "output width <columns>"),
-                ));
+                for (label, template, value, unit) in [
+                    (
+                        "Input height",
+                        "input height <rows>",
+                        self.input_height,
+                        if self.input_height == 1 {
+                            "row"
+                        } else {
+                            "rows"
+                        },
+                    ),
+                    (
+                        "Input width",
+                        "input width <columns>",
+                        self.input_width,
+                        "columns",
+                    ),
+                    (
+                        "Output width",
+                        "output width <columns>",
+                        self.output_width,
+                        "columns",
+                    ),
+                ] {
+                    items.push((format!("{label:<13} {value} {unit}"), Form(label, template)));
+                }
             }
             "Quit" => {
                 items.push(("Quit mushr".into(), action("quit")));
@@ -608,6 +622,8 @@ impl App {
                     }
                     page.index = page.index.min(items.len().saturating_sub(1));
                     page.items = items;
+                } else if name == "Appearance" {
+                    page.items = self.menu_items(name);
                 }
                 self.overlay = Some(page);
                 break;
@@ -2285,6 +2301,10 @@ impl App {
                         }
                     } else if matches!(o.items.get(o.index), Some((_, Choice::WorldEntry(..)))) {
                         "Enter Connect / Switch · e Edit · Del Delete".into()
+                    } else if o.menu_name == Some("Appearance")
+                        && matches!(o.items.get(o.index), Some((_, Choice::Form(..))))
+                    {
+                        "Enter Edit value".into()
                     } else if o.history {
                         "Type to filter • Enter restores a command".into()
                     } else {

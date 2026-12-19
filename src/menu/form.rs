@@ -193,8 +193,8 @@ impl Form {
             app.rule_panes()
                 .and_then(|p| pane_edit::initial(template, p))
         };
-        if let Some(value) = value {
-            form.fields[0].1.set_text(value);
+        if let (Some(value), Some((_, editor))) = (value, form.fields.first_mut()) {
+            editor.set_text(value);
         }
         form
     }

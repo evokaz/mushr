@@ -82,6 +82,8 @@ Each pane keeps 10,000 lines of output in scrollback by default. In an open tab,
 
 Under **F2 → Settings → History settings**, **Command history limit** controls how many commands each connection remembers for recall. The default is 1,000 commands. History stays in memory unless you enable persistence. For example, `/settings history limit=1000 persist=on` saves up to 1,000 commands between sessions.
 
+F2 → Settings → Appearance shows the current values under **Dimensions**. Press Enter to edit the selected value.
+
 Main output wraps at word boundaries at 80 columns by default, or sooner in narrower panes. Use `/output width 100` or F2 → Settings → Appearance → Output width to change the maximum across connections. Long words split as needed. This only changes how text is displayed.
 
 Input has its own 80-column maximum, including the prompt. Set it with `/input width 100` or F2 → Settings → Appearance → Input width. A single row scrolls horizontally. With multiple rows, input wraps at word boundaries without adding line breaks to your command.
