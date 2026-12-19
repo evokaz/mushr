@@ -96,7 +96,7 @@ fn profile_actions_return_to_refreshed_worlds_dashboard() {
     let add_character = open_form(&mut app, "Add character");
     assert_eq!(app.overlay.as_ref().unwrap().title, "Select world");
     app.key(action("enter")).unwrap();
-    for value in ["Alice", "", "", ""] {
+    for value in ["Alice", "", "", "", ""] {
         if !value.is_empty() {
             app.key(Key::Paste(value.into())).unwrap();
         }
@@ -562,6 +562,32 @@ fn unchanged_edits_and_results_return_to_their_origin() {
 }
 
 #[test]
+fn add_character_saves_logging_override() {
+    let (mut app, _rx, root) = test_app();
+    profiles::manage(&app.store, "world add Home localhost 4201").unwrap();
+    app.menu("Worlds");
+    open_form(&mut app, "Add character");
+    app.key(action("enter")).unwrap();
+    app.key(Key::Paste("Hero".into())).unwrap();
+    for key in ["up", "up", "left"] {
+        app.key(action(key)).unwrap();
+    }
+    let screen = app.frame().0.join("\n");
+    assert!(screen.contains("Logging") && screen.contains("Filename"));
+    app.key(action("tab")).unwrap();
+    app.key(Key::Paste("hero logs".into())).unwrap();
+    for _ in 0..6 {
+        app.key(action("tab")).unwrap();
+    }
+    app.key(action("enter")).unwrap();
+    let worlds = app.store.load_worlds().unwrap();
+    let logging = worlds[0].characters[0].logging.as_ref().unwrap();
+    assert!(logging.enabled);
+    assert_eq!(logging.directory.as_deref(), Some("hero logs"));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn character_login_selector_shows_only_relevant_fields() {
     let (mut app, _rx, root) = test_app();
     profiles::manage(&app.store, "world add Home localhost 4201 login=template").unwrap();
@@ -594,9 +620,11 @@ fn character_login_selector_shows_only_relevant_fields() {
     for _ in 0..4 {
         app.key(action("tab")).unwrap();
     }
+    app.key(action("tab")).unwrap();
     app.key(action("enter")).unwrap();
     let worlds = app.store.load_worlds().unwrap();
     let c = &worlds[0].characters[0];
+    assert!(c.logging.is_none());
     assert!(c.auto_login);
     assert_eq!(c.login.mode, Some(mushr::config::LoginMode::Prompts));
     assert_eq!(c.login.username_prompt.as_deref(), Some("Account:"));

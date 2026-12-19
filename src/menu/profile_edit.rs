@@ -11,7 +11,7 @@ fn quote(value: &str) -> String {
     format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
-fn logging_values(logging: &LoggingConfig, inherited: bool) -> Vec<String> {
+pub(super) fn logging_values(logging: &LoggingConfig, inherited: bool) -> Vec<String> {
     let flag = |value| if value { "on" } else { "off" };
     vec![
         if inherited {

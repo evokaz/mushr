@@ -151,6 +151,12 @@ impl Form {
         form.fields[4].1.set_text("manual");
         form.fields[8].1.set_text("off");
         form.fields[9].1.set_text("0");
+        for ((_, editor), value) in form.fields[11..]
+            .iter_mut()
+            .zip(profile_edit::logging_values(&world.logging, true))
+        {
+            editor.set_text(&value);
+        }
         form.fields.push(("Password", InputBuffer::new()));
         form
     }
@@ -856,6 +862,9 @@ impl App {
                 quoted(values[1])
             )
         } else if let Some(world) = &form.character_world {
+            if values[11] != "on" {
+                values[12..].fill("");
+            }
             let mut args = vec![world.as_str()];
             args.extend(values);
             fields::command(template, &args)?

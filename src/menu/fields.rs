@@ -9,7 +9,7 @@ fn spec(cmd: &str) -> Option<(&'static str, Vec<Spec>)> {
     let positional = |label| (label, "", false);
     let optional = |label| (label, "", true);
     let keyed = |label, key| (label, key, true);
-    Some(match cmd {
+    let (prefix, mut fields) = match cmd {
         "world add <name> <host> <port> [plain|tls]" => (
             "world add",
             vec![
@@ -47,13 +47,6 @@ fn spec(cmd: &str) -> Option<(&'static str, Vec<Spec>)> {
                 keyed("Connect at Startup (on or off)?", "startup"),
                 keyed("Idle minutes (0 disables)?", "idle_minutes"),
                 keyed("Send if idle?", "idle_send"),
-                keyed("Log transcripts", "logging"),
-                keyed("Directory?", "directory"),
-                keyed("Filename?", "filename"),
-                keyed("Rotation (daily or connection)?", "rotation"),
-                keyed("Timestamps (on or off)?", "timestamps"),
-                keyed("Commands (on or off)?", "commands"),
-                keyed("Color (on or off)?", "ansi"),
             ],
         ),
         "character add <world> <name> <username> [auto=true] [credential=<key>]" => (
@@ -89,13 +82,6 @@ fn spec(cmd: &str) -> Option<(&'static str, Vec<Spec>)> {
                 keyed("Connect at Startup (on or off)?", "startup"),
                 keyed("Idle minutes (0 disables)?", "idle_minutes"),
                 keyed("Send if idle?", "idle_send"),
-                keyed("Log transcripts", "logging"),
-                keyed("Directory?", "directory"),
-                keyed("Filename?", "filename"),
-                keyed("Rotation (daily or connection)?", "rotation"),
-                keyed("Timestamps (on or off)?", "timestamps"),
-                keyed("Commands (on or off)?", "commands"),
-                keyed("Color (on or off)?", "ansi"),
             ],
         ),
         "settings scrollback <persist=on|off>" => (
@@ -160,7 +146,19 @@ fn spec(cmd: &str) -> Option<(&'static str, Vec<Spec>)> {
             ("connect", vec![positional("World"), optional("Character?")])
         }
         _ => return None,
-    })
+    };
+    if matches!(prefix, "world edit" | "character add" | "character edit") {
+        fields.extend([
+            keyed("Log transcripts", "logging"),
+            keyed("Directory?", "directory"),
+            keyed("Filename?", "filename"),
+            keyed("Rotation (daily or connection)?", "rotation"),
+            keyed("Timestamps (on or off)?", "timestamps"),
+            keyed("Commands (on or off)?", "commands"),
+            keyed("Color (on or off)?", "ansi"),
+        ]);
+    }
+    Some((prefix, fields))
 }
 
 pub(super) fn choices(template: &str, label: &str) -> Option<&'static [&'static str]> {
@@ -178,7 +176,7 @@ pub(super) fn choices(template: &str, label: &str) -> Option<&'static [&'static 
         }
         "Auto login (true or false)?" => &["", "true", "false"],
         "Rotation (daily or connection)?" => &["daily", "connection"],
-        "Log transcripts" if template.starts_with("character edit ") => &["inherit", "off", "on"],
+        "Log transcripts" if template.starts_with("character ") => &["inherit", "off", "on"],
         "Log transcripts" => &["off", "on"],
         "Type (literal or regex)" => &["literal", "regex"],
         "Direction (h or v)" => &["h", "v"],
