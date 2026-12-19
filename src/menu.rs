@@ -28,6 +28,7 @@ enum Choice {
     RuleTarget(String, Option<String>, Option<String>, Box<TargetAction>),
     Menu(&'static str),
     Action(String),
+    Visibility(&'static str),
     WorldEntry(String, Option<String>),
     Switch(usize),
     Form(&'static str, &'static str),
@@ -229,6 +230,9 @@ fn edit(input: &mut InputBuffer, key: Key) {
     }
 }
 impl Overlay {
+    fn grouped(&self) -> bool {
+        matches!(self.title.as_str(), "Settings" | "Worlds" | "Appearance")
+    }
     fn filtered(&self) -> Vec<&(String, Choice)> {
         let q = self.edit.text().to_lowercase();
         self.items
@@ -545,8 +549,17 @@ impl App {
                 items.push(("Reset to factory settings".into(), FactoryReset));
             }
             "Appearance" => {
-                for a in ["Cyan", "Green", "Magenta", "Blue", "Toggle status"] {
+                for a in ["Cyan", "Green", "Magenta", "Blue"] {
                     items.push((a.into(), action(a)))
+                }
+                for (label, command, enabled) in [
+                    ("Show status", "status", self.show_status),
+                    ("Online", "online", self.show_online),
+                    ("Idle", "idle", self.show_idle),
+                    ("Typed", "typed", self.show_typed),
+                ] {
+                    let state = if enabled { "On" } else { "Off" };
+                    items.push((format!("{label:<13} {state:<3}"), Visibility(command)));
                 }
                 items.push((
                     "Input height".into(),
@@ -742,6 +755,13 @@ impl App {
                 self.overlay = None
             }
             Manual => self.local("help")?,
+            Visibility(command) => {
+                self.local(command)?;
+                let items = self.menu_items("Appearance");
+                if let Some(page) = &mut self.overlay {
+                    page.items = items;
+                }
+            }
             Action(a) => {
                 self.overlay = None;
                 self.action(&a)?
@@ -1563,9 +1583,7 @@ impl App {
                         64 => o.index = o.index.saturating_sub(1),
                         65 => o.index = (o.index + 1).min(n - 1),
                         0 if *y >= first && *y < count + first => {
-                            let i = if matches!(o.title.as_str(), "Settings" | "Worlds")
-                                && !o.dashboard
-                            {
+                            let i = if o.grouped() && !o.dashboard {
                                 let lines = dashboard_lines(o);
                                 lines
                                     .get(dashboard_start(o, &lines, count) + y - first)
@@ -1712,6 +1730,11 @@ fn dashboard_group(category: &str, label: &str, choice: &Choice) -> &'static str
                 "Configuration"
             }
         }
+        "Appearance" => match choice {
+            Choice::Visibility(_) => "Status bar",
+            Choice::Form(..) => "Dimensions",
+            _ => "Accent color",
+        },
         "Help" => "Reference",
         _ => "Application",
     }
@@ -2187,7 +2210,7 @@ impl App {
             } else {
                 rows[1] = format!("{accent}{}\x1b[0m", clip(&format!("  {}", o.title), w));
                 let n = h - 5;
-                if matches!(o.title.as_str(), "Settings" | "Worlds") {
+                if o.grouped() {
                     let lines = dashboard_lines(o);
                     let start = dashboard_start(o, &lines, n);
                     for (row, (index, label)) in lines.iter().skip(start).take(n).enumerate() {

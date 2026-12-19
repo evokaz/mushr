@@ -2,6 +2,52 @@ use super::tests::{action, test_app};
 use super::*;
 
 #[test]
+fn appearance_groups_and_counter_toggles_remain_available() {
+    let (mut app, _rx, root) = test_app();
+    app.menu("Settings");
+    open_form(&mut app, "Appearance");
+    let page = app.overlay.as_ref().unwrap();
+    let lines = dashboard_lines(page);
+    for heading in ["Accent color", "Status bar", "Dimensions"] {
+        assert!(
+            lines
+                .iter()
+                .any(|(index, text)| index.is_none() && text == heading)
+        );
+    }
+
+    for label in ["Online", "Idle", "Typed"] {
+        let page = app.overlay.as_ref().unwrap();
+        let index = page
+            .items
+            .iter()
+            .position(|(text, _)| text.starts_with(label))
+            .unwrap();
+        let lines = dashboard_lines(page);
+        let start = dashboard_start(page, &lines, app.size.1 as usize - 5);
+        let row = lines
+            .iter()
+            .position(|(item, _)| *item == Some(index))
+            .unwrap();
+        if label == "Online" {
+            app.key(Key::Mouse(3, 2 + row - start, 0, false)).unwrap();
+        } else {
+            app.key(action("down")).unwrap();
+            app.key(action("enter")).unwrap();
+        }
+        let page = app.overlay.as_ref().unwrap();
+        assert_eq!(page.title, "Appearance");
+        assert_eq!(page.index, index);
+        assert!(page.items[index].0.contains("Off"));
+    }
+    let (_, _, _, _, _, online, idle, typed) = app.store.load_appearance();
+    assert_eq!((online, idle, typed), (false, false, false));
+    app.key(action("esc")).unwrap();
+    assert_eq!(app.overlay.as_ref().unwrap().title, "Settings");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn counter_commands_toggle_independently_and_save() {
     let (mut app, _rx, root) = test_app();
     app.local("online off").unwrap();

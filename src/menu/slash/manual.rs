@@ -179,7 +179,9 @@ fn description(command: &str) -> &'static str {
         "settings scrollback" => {
             "Save output for recovery after a crash. This global choice applies to newly opened tabs. Example: /settings scrollback persist=on"
         }
-        "appearance" => "Open display settings for colors, text width and input height.",
+        "appearance" => {
+            "Choose an accent color, toggle the status bar and its counters, or adjust input and output dimensions."
+        }
         "theme" => "Choose the accent color used in the interface. Example: /theme green",
         "status" => "Show or hide the status line above the editor.",
         "online" => {
