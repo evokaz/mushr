@@ -765,8 +765,7 @@ fn wrap_formatted(
         }
         // Measure once per word. Keep original byte offsets for highlights.
         let space = g.chars().all(char::is_whitespace);
-        let move_word = limit.is_some()
-            && word_start
+        let move_word = word_start
             && !space
             && used > 0
             && text[byte..]
@@ -774,10 +773,16 @@ fn wrap_formatted(
                 .next()
                 .is_some_and(|word| word.width() > columns.saturating_sub(used));
         word_start = space;
-        if limit.is_some() && space && used == columns {
+        if space && used == columns {
             continue;
         }
         if move_word || used + cw > columns {
+            // A separator at the break should not shift right or centered text.
+            if move_word {
+                let end = row.trim_end_matches(' ').len();
+                used -= row.len() - end;
+                row.truncate(end);
+            }
             rows.push((std::mem::take(&mut row), used));
             used = 0;
             style.clear()
@@ -1135,6 +1140,16 @@ mod tests {
             false,
         );
         assert_eq!(strip_ansi(&rows[0]), "    界ab");
+    }
+
+    #[test]
+    fn split_pane_wraps_bordered_messages_at_word_boundaries() {
+        let mut line = StyledLine::plain("row 01 example two");
+        line.border = true;
+        line.alignment = crate::automation::TextAlignment::Right;
+        let rows = wrap_line(&line, 16, 4, false, None);
+        assert_eq!(strip_ansi(&rows[1]), " │      row 01 │");
+        assert_eq!(strip_ansi(&rows[2]), " │ example two │");
     }
 
     #[test]
