@@ -198,6 +198,7 @@ struct App {
     next_id: usize,
     tx: SyncSender<Event>,
     overlay: Option<Overlay>,
+    info_pane: Option<menu::InfoPane>,
     notice: String,
     quit: bool,
     size: (u16, u16),
@@ -289,13 +290,28 @@ impl App {
     }
 
     fn input_rows(&self) -> u16 {
-        self.input_height.min(self.size.1.saturating_sub(3).max(1))
+        let reserved = if self.info_pane.is_some() { 5 } else { 3 };
+        self.input_height
+            .min(self.size.1.saturating_sub(reserved).max(1))
+    }
+
+    fn info_height(&self) -> u16 {
+        if self.info_pane.is_none() {
+            return 0;
+        }
+        let available = self.size.1.saturating_sub(2 + self.input_rows());
+        available
+            .div_ceil(2)
+            .max(2)
+            .min(available.saturating_sub(1))
     }
 
     fn output_size(&self) -> (u16, u16) {
         (
             self.size.0,
-            self.size.1.saturating_sub(2 + self.input_rows()),
+            self.size
+                .1
+                .saturating_sub(2 + self.input_rows() + self.info_height()),
         )
     }
 
@@ -653,6 +669,7 @@ fn main() -> io::Result<()> {
         next_id: 0,
         tx: tx.clone(),
         overlay: None,
+        info_pane: None,
         notice: String::new(),
         quit: false,
         size: Terminal::size(),

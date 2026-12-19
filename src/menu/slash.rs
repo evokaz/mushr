@@ -1,3 +1,4 @@
+mod manual;
 use super::*;
 use mushr::automation::parse_command;
 
@@ -34,7 +35,7 @@ const EXTRA: &[Entry] = &[
     ("Remove trigger", "trigger remove <name>"),
     ("Settings", "settings"),
     ("Appearance", "appearance"),
-    ("Keyboard shortcuts", "help"),
+    ("Command manual", "help [command]"),
     ("Quick connect", QUICK),
     ("Connection protocols", PROTOCOLS),
     ("Open saved world", "connect <world> [character]"),
@@ -374,7 +375,8 @@ impl App {
             }
             "connections" | "panes" | "automation" | "settings" | "appearance" => self.menu(label),
             "quit" => self.quit = true,
-            "menu" | "worlds" | "help" => self.action(command)?,
+            "help" => self.open_manual(args)?,
+            "menu" | "worlds" => self.action(command)?,
             "history" | "hide" | "prev" | "next" | "disconnect" | "close" => {
                 self.current()?;
                 self.action(command)?

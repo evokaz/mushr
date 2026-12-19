@@ -257,7 +257,7 @@ impl TriggerPicker {
                         } else {
                             let side = self.selected;
                             let mut input = InputBuffer::new();
-                            input.set_text(&values[side].to_string());
+                            input.set_text(values[side].to_string());
                             self.reset(Step::PaddingValue {
                                 values,
                                 side,

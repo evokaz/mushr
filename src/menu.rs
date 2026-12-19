@@ -16,6 +16,7 @@ enum BackupAction {
 
 #[derive(Clone)]
 enum Choice {
+    Manual,
     BackupPath(BackupAction),
     ImportBackup(String),
     FactoryReset,
@@ -75,6 +76,101 @@ fn draw_warning(rows: &mut [String], width: usize, start: usize, warning: &str) 
         .zip(wrapped_notice(warning, width.saturating_sub(2)))
     {
         *row = format!(" {line}");
+    }
+}
+
+pub(super) struct InfoPane {
+    title: &'static str,
+    text: String,
+    offset: usize,
+}
+
+impl InfoPane {
+    fn lines(&self, width: usize) -> Vec<(bool, String)> {
+        let mut result = Vec::new();
+        let mut heading = true;
+        for line in self.text.lines() {
+            if line.is_empty() {
+                result.push((false, String::new()));
+            } else {
+                for part in wrapped_notice(line, width.saturating_sub(3)) {
+                    result.push((heading, part));
+                }
+            }
+            heading = line.is_empty();
+        }
+        result
+    }
+
+    fn draw(&self, rows: &mut [String], width: usize, accent: &str) {
+        let height = rows.len() - 1;
+        let body = self.lines(width);
+        let start = self.offset.min(body.len().saturating_sub(height));
+        let title = format!(
+            " {}  ·  {}–{} of {}  ·  PgUp/PgDn scroll  ·  Esc close",
+            self.title,
+            start + 1,
+            (start + height).min(body.len()),
+            body.len()
+        );
+        rows[0] = format!("{accent}{}\x1b[0m", input_separator(&title, width));
+        for (row, (heading, line)) in rows[1..].iter_mut().zip(body.iter().skip(start)) {
+            *row = if *heading {
+                format!("{accent} {line}\x1b[0m")
+            } else {
+                format!("   {line}")
+            };
+        }
+    }
+}
+
+impl App {
+    fn show_info(&mut self, title: &'static str, text: String) {
+        self.overlay = None;
+        let opening = self.info_pane.is_none();
+        self.info_pane = Some(InfoPane {
+            title,
+            text: if text.trim().is_empty() {
+                "Empty result".into()
+            } else {
+                text
+            },
+            offset: 0,
+        });
+        if opening {
+            self.resize_sessions();
+        }
+    }
+
+    fn info_key(&mut self, key: &Key) -> bool {
+        let height = self.info_height().saturating_sub(1) as usize;
+        let (up, step) = match key {
+            Key::Action(a) if a == "esc" => {
+                self.info_pane = None;
+                self.resize_sessions();
+                return true;
+            }
+            Key::Action(a) if a == "pageup" || a == "pagedown" => (a == "pageup", height),
+            Key::Mouse(_, y, b @ (64 | 65), false)
+                if *y > self.output_size().1 as usize
+                    && *y <= (self.output_size().1 + self.info_height()) as usize =>
+            {
+                (*b == 64, 1)
+            }
+            _ => return false,
+        };
+        let pane = self.info_pane.as_mut().unwrap();
+        let last = pane
+            .lines(self.size.0 as usize)
+            .len()
+            .saturating_sub(height);
+        let start = pane.offset.min(last);
+        pane.offset = if up {
+            start.saturating_sub(step)
+        } else {
+            (start + step).min(last)
+        };
+        true
     }
 }
 
@@ -469,6 +565,7 @@ impl App {
                 items.push(("Quit mushr".into(), action("quit")));
             }
             "Help" => {
+                items.push(("Command manual".into(), Manual));
                 items.push((
                     format!("mushr {} • GPL-3.0-or-later", env!("CARGO_PKG_VERSION")),
                     Back,
@@ -644,6 +741,7 @@ impl App {
                 self.editor().set_text(text);
                 self.overlay = None
             }
+            Manual => self.local("help")?,
             Action(a) => {
                 self.overlay = None;
                 self.action(&a)?
@@ -894,9 +992,19 @@ impl App {
                     _ => None,
                 };
                 let report = group.starts_with("settings show ");
-                if list_title.is_some()
+                if self.overlay.is_none()
+                    && (list_title.is_some()
+                        || report
+                        || msg.contains('\n')
+                        || msg.width() > self.size.0 as usize)
+                {
+                    self.show_info(
+                        list_title.unwrap_or(if report { "Settings" } else { "Details" }),
+                        msg,
+                    );
+                } else if list_title.is_some()
                     || msg.contains('\n')
-                    || ((report || self.overlay.is_none()) && msg.width() > self.size.0 as usize)
+                    || (report && msg.width() > self.size.0 as usize)
                 {
                     let width = (self.size.0 as usize).saturating_sub(5).max(1);
                     let mut lines = vec![];
@@ -1223,6 +1331,9 @@ impl App {
                 self.notice.clear();
                 self.current()?.panes.copy_motion(&motion);
             }
+            return Ok(());
+        }
+        if self.overlay.is_none() && self.info_pane.is_some() && self.info_key(&key) {
             return Ok(());
         }
         // Escape closes menus immediately. In the command editor, two quick
@@ -1921,7 +2032,13 @@ impl App {
                 .unwrap_or_else(|| format!("/{action}"))
         };
         let menu_key = shortcut("menu");
-        let hints = || format!("{}  Shortcuts     {menu_key}  Menu", shortcut("help"));
+        let hints = || {
+            let help = self.controls.key_for_action("help").map_or_else(
+                || "/help  Manual".to_owned(),
+                |key| format!("{}  Shortcuts", shortcuts::display_key(key)),
+            );
+            format!("{help}     {menu_key}  Menu")
+        };
         rows[0].push_str(&format!(
             "{}{}\x1b[0m",
             accent,
@@ -2204,6 +2321,14 @@ impl App {
                 rows[start + i] = line;
             }
             cursor = Some((col, start + row))
+        }
+        if !fullscreen && let Some(info) = &self.info_pane {
+            let start = 1 + self.output_size().1 as usize;
+            info.draw(
+                &mut rows[start..start + self.info_height() as usize],
+                w,
+                &accent,
+            );
         }
         if let Some(o) = self.overlay.as_ref()
             && o.rules.is_none()
@@ -2519,6 +2644,7 @@ mod tests {
             next_id: 0,
             tx,
             overlay: None,
+            info_pane: None,
             notice: String::new(),
             quit: false,
             size: (90, 25),
@@ -3275,6 +3401,34 @@ mod tests {
     }
 
     #[test]
+    fn command_manual_works_offline() {
+        let (mut app, _rx, root) = test_app();
+        app.size = (40, 10);
+        submit(&mut app, "/help").unwrap();
+        assert!(app.frame().0.join(" ").contains("Getting started"));
+        assert!(app.overlay.is_none());
+        assert!(app.frame().1.is_some());
+        app.key(action("pagedown")).unwrap();
+        assert!(!app.frame().0.join(" ").contains("Getting started"));
+        for c in "/help /PaNe   split".chars() {
+            app.key(Key::Text(c)).unwrap();
+        }
+        app.key(action("enter")).unwrap();
+        let frame = app.frame().0.join(" ");
+        assert!(frame.contains("/pane split"));
+        assert!(!frame.contains("/pane swap"));
+        submit(&mut app, "/world list").unwrap();
+        assert!(app.frame().0.join(" ").contains("List worlds"));
+        app.key(Key::Paste("quick draft".into())).unwrap();
+        app.key(action("esc")).unwrap();
+        assert!(app.info_pane.is_none());
+        assert_eq!(app.editor().text(), "quick draft");
+        assert!(submit(&mut app, "/help unknown").is_err());
+        assert_eq!(app.editor().text(), "/help unknown");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn offline_slash_commands() {
         let (mut app, _rx, root) = test_app();
         assert!(app.frame().1.is_some());
@@ -3485,6 +3639,14 @@ mod tests {
             {
                 assert!(app.overlay.is_some());
                 app.key(action("esc")).unwrap();
+                submit(&mut app, "/help").unwrap();
+                app.key(Key::Paste("/help alias".into())).unwrap();
+                app.key(action("enter")).unwrap();
+                let (rows, cursor) = app.frame();
+                let split = 1 + app.output_size().1 as usize;
+                assert!(rows[..split].join("").contains("Welcome"));
+                assert!(rows[split..].join("").contains("/alias add"));
+                assert!(cursor.unwrap().1 > split);
                 submit(&mut app, "/alias add at attack $*").unwrap();
                 assert!(app.current().unwrap().editor.history().is_empty());
                 app.key(Key::Paste("at goblin".into())).unwrap();
@@ -3497,6 +3659,8 @@ mod tests {
         }
         server.join().unwrap();
         assert!(sent);
+        assert!(app.info_pane.is_some());
+        app.key(action("esc")).unwrap();
         app.size = (40, 24);
         app.input_height = 3;
         app.key(Key::Paste(

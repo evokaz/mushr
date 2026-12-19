@@ -48,6 +48,8 @@ Import and reset both close all connections and clear remembered tabs, command h
 
 ## Slash commands
 
+Type `/help` for the command manual, available even before connecting. Use `/help pane` to browse a group or `/help pane split` for one command’s syntax and examples. A leading slash also works, as in `/help /connect`. Help and read-only command results appear below live output. Keep typing in the editor to send a line or look up another topic without closing the pane. Scroll with Page Up, Page Down or the mouse wheel over the pane. Esc closes it and keeps your draft. The manual is also under F2 → Help → Command manual.
+
 Type `/commands` from the startup Worlds screen or the command editor. Search by syntax or description, or start with a filter such as `/commands alias`. In the command editor, type a partial local command such as `/pane sp` and press Tab to complete it. If several commands match, Tab fills their shared prefix and opens the filtered command list when no more characters are common. Use Up and Down to select a result. Enter inserts the command for editing. Press Enter again to run it, or use Escape to dismiss the search.
 
 Tab also completes arguments from your saved profiles and the active connection. If several values match, Tab fills the shared prefix. Press Tab again to browse the remaining matches. Enter inserts the selected value without running the command.
@@ -63,7 +65,7 @@ Tab also completes arguments from your saved profiles and the active connection.
 | Manage panes | `/pane split v Pages`, `/pane next`, `/pane history`, `/scroll live` |
 | Automate | `/alias add at attack $*`, `/trigger add pages literal "pages you:" move:Pages bell`, `/trigger list` |
 | Customize | `/theme green`, `/status`, `/input height 3`, `/bind alt-m menu`, `/mouse off` |
-| Open menus or exit | `/menu`, `/worlds`, `/settings`, `/help` (shortcuts), `/quit` |
+| Open menus or exit | `/menu`, `/worlds`, `/settings`, `/help`, `/help connect`, `/quit` |
 
 Command names ignore case. Arguments retain their case and need quotes around values containing spaces. Leave arguments out to open the corresponding form. For example, `/pane split` prompts for the direction and optional name. A complete slash command such as `/world delete Town` or `/quit` runs immediately. Without a target, `/world delete` and `/character delete` open a picker and ask for confirmation. Use `/world edit Town` to open a prefilled form or `/world edit` to pick a world first. Menu deletions and F10 still ask for confirmation. With automatic login enabled, connecting or reconnecting from the menu or command line sends credentials without a separate prompt. Use `/character password` to open the masked form. Press F11 in the password field to show or hide your entry. Confirming saves it as plaintext on disk. Any inline arguments to this command are discarded.
 
