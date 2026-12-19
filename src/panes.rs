@@ -396,9 +396,7 @@ impl Panes {
     pub fn line_with_log(&mut self, cells: Vec<Cell>) -> ((bool, bool), String) {
         let raw = cells_to_raw(&cells);
         let result = self.router_mut().route_ansi(&raw);
-        for spawn in &result.spawns {
-            self.ensure_pane(spawn);
-        }
+        self.ensure_trigger_panes(&result.spawns);
         for pane in result
             .spawns
             .iter()
@@ -443,9 +441,7 @@ impl Panes {
         });
         if routed {
             let result = self.router_mut().route_ansi(&text);
-            for spawn in &result.spawns {
-                self.ensure_pane(spawn);
-            }
+            self.ensure_trigger_panes(&result.spawns);
         }
         (bell, activity)
     }
@@ -980,7 +976,7 @@ Ok(self.active.clone()) }
         Ok(())
     }
 
-    fn persist(&self) -> Result<(), String> {
+    fn persist_layout(&self) -> Result<(), String> {
         fs::create_dir_all(&self.store.paths.root).map_err(|e| e.to_string())?;
         fs::create_dir_all(self.store.paths.layouts_directory()).map_err(|e| e.to_string())?;
         crate::config::write_json_atomic(
@@ -993,7 +989,11 @@ Ok(self.active.clone()) }
             &self.layout,
             false,
         )
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| e.to_string())
+    }
+
+    fn persist(&self) -> Result<(), String> {
+        self.persist_layout()?;
         let metadata = PaneMetadata {
             titles: self.titles.clone(),
             hidden: self.hidden.clone(),
@@ -1015,12 +1015,23 @@ Ok(self.active.clone()) }
         .map_err(|e| e.to_string())
     }
 
-    fn ensure_pane(&mut self, pane: &str) {
-        if !self.layout.contains(pane) {
-            let _ = self
-                .layout
-                .split(&self.active, SplitDirection::Vertical, pane.to_owned(), 0.7);
+    fn ensure_trigger_panes(&mut self, names: &[String]) {
+        let mut changed = false;
+        for name in names {
+            changed |= self.ensure_pane(name);
         }
+        if changed {
+            // Keep routing live output even if the layout cannot be written.
+            let _ = self.persist_layout();
+        }
+    }
+
+    fn ensure_pane(&mut self, pane: &str) -> bool {
+        !self.layout.contains(pane)
+            && self
+                .layout
+                .split(&self.active, SplitDirection::Vertical, pane.to_owned(), 0.7)
+                .is_ok()
     }
     fn scrollback(&self, pane: &str) -> Option<&Scrollback<StyledLine>> {
         if pane == "main" {
@@ -1810,6 +1821,31 @@ mod tests {
         assert!(rows.iter().any(|row| row.contains("\x1b[31m")));
         assert!(rows[2].contains("🙂"));
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn trigger_panes_reopen_without_scrollback_or_manual_layout_changes() {
+        let (global, root) = panes();
+        let open = || Panes::new(&global.store, Some("home"), Some("player")).unwrap();
+        let mut live = open();
+        live.command("trigger add page literal page move:Pages")
+            .unwrap();
+        live.command("trigger add status literal Status copy:Stats")
+            .unwrap();
+        live.line(cells("page one"));
+        assert!(open().layout().contains("Pages"));
+        live.gmcp("Status", "{}");
+        assert!(live.layout().contains("Stats"));
+        let saved = live.layout().clone();
+        drop(live);
+        assert_eq!(open().layout(), &saved);
+        assert!(
+            !Panes::new(&global.store, Some("home"), None)
+                .unwrap()
+                .layout()
+                .contains("Pages")
+        );
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

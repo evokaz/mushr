@@ -154,7 +154,9 @@ side-by-side panes or `h` for stacked panes, then enter an optional name. F6 cyc
 divider or enter a proportion such as `0.6` in Resize pane. Swap panes exchanges
 the focused pane with a named pane. Hiding keeps the buffer active. Remove
 references from triggers before deleting a spawn. Pane commands save the layout
-and view settings automatically. Use Save pane settings to save explicitly.
+and view settings automatically. When a trigger opens a new pane, the layout
+is saved immediately, even if scrollback persistence is off. Use Save pane
+settings to save explicitly.
 
 Page Up and Page Down scroll the focused pane. Use `/scroll live` to return to
 live output. F5 toggles a live view below the focused pane's scrollback.
