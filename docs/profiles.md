@@ -19,11 +19,19 @@ Start mushr without a server address to reopen the tabs you left open when you q
 
 **Tabs reopen offline by default**, including worlds saved before this option was added. Type `/reconnect` to connect the active tab. Quick connect tabs always reopen offline.
 
-To connect a saved world when its tabs reopen, set **Auto connect** to **on** in **Add world** or **Edit world**. You can also use `/world edit Home auto-connect=on`. The setting applies to every character on that world. **Auto login** separately controls whether a character sends credentials once connected. With both options enabled, mushr can send saved credentials at startup.
+Enable **Connect at Startup** to open a saved world or character every time you start mushr without an address. This is off by default. Each entry is independent. Enabling both a world and a character opens two tabs, one without a character and one for that character. Mushr reuses restored tabs. For example, use `/world edit Home startup=on` or `/character edit Home Alice startup=on`.
 
-Use `/disconnect` to keep a particular tab offline until you use `/reconnect`, even with Auto connect enabled. Use `/close` to remove the tab. Mushr skips deleted profiles and only restores tabs you left open.
+To connect a saved world only when its tabs reopen, set **Auto connect** to **on** in **Add world** or **Edit world**. You can also use `/world edit Home auto-connect=on`. The setting applies to every character on that world. **Auto login** separately controls whether a character sends credentials once connected. With both options enabled, mushr can send saved credentials at startup.
+
+Use `/disconnect` to keep a particular tab offline until you use `/reconnect`, even with either connection option enabled. Use `/close` to remove the tab. Turn off **Connect at Startup** if you want it to stay closed on the next launch.
 
 The local `open-sessions.json` file records profile IDs or Quick connect addresses, connection preferences and the active tab. It excludes passwords, unsent input and scrollback.
+
+## Sending a command when idle
+
+Set **Idle minutes** and **Send if idle** on a world or character. Both profiles start with idle sending off. For example, `/character edit Home Alice idle_minutes=10 "idle_send=look around"` sends `look around` after ten minutes without an outgoing command and repeats every ten minutes while idle. Set `idle_minutes=0` to stop. Changes apply to open sessions immediately.
+
+Each tab uses its own profile. A world’s idle command applies only to connections opened without a character. Incoming messages leave the timer running. Mushr waits for automatic login to finish and pauses while input is hidden. It sends one literal line directly to the server, leaving your draft and command history alone. Avoid putting passwords in this field because the command is stored in `worlds.json`.
 
 ## Editing and deleting profiles
 

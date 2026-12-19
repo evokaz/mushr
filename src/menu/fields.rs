@@ -22,6 +22,9 @@ fn spec(cmd: &str) -> Option<(&'static str, Vec<Spec>)> {
                 keyed("Password prompt?", "password-prompt"),
                 keyed("GMCP (on or off)", "gmcp"),
                 keyed("MCCP2 (on or off)", "mccp2"),
+                keyed("Connect at Startup (on or off)?", "startup"),
+                keyed("Idle minutes (0 disables)?", "idle_minutes"),
+                keyed("Send if idle?", "idle_send"),
             ],
         ),
         "world edit <world> <field=value> ..." => (
@@ -39,6 +42,9 @@ fn spec(cmd: &str) -> Option<(&'static str, Vec<Spec>)> {
                 keyed("Password prompt?", "password-prompt"),
                 keyed("GMCP (on or off)", "gmcp"),
                 keyed("MCCP2 (on or off)", "mccp2"),
+                keyed("Connect at Startup (on or off)?", "startup"),
+                keyed("Idle minutes (0 disables)?", "idle_minutes"),
+                keyed("Send if idle?", "idle_send"),
                 keyed("Log transcripts", "logging"),
                 keyed("Directory?", "directory"),
                 keyed("Filename?", "filename"),
@@ -60,6 +66,9 @@ fn spec(cmd: &str) -> Option<(&'static str, Vec<Spec>)> {
                 keyed("Template?", "template"),
                 keyed("Username prompt?", "username-prompt"),
                 keyed("Password prompt?", "password-prompt"),
+                keyed("Connect at Startup (on or off)?", "startup"),
+                keyed("Idle minutes (0 disables)?", "idle_minutes"),
+                keyed("Send if idle?", "idle_send"),
             ],
         ),
         "character edit <world> <character> <field=value> ..." => (
@@ -75,6 +84,9 @@ fn spec(cmd: &str) -> Option<(&'static str, Vec<Spec>)> {
                 keyed("Template?", "template"),
                 keyed("Username prompt?", "username-prompt"),
                 keyed("Password prompt?", "password-prompt"),
+                keyed("Connect at Startup (on or off)?", "startup"),
+                keyed("Idle minutes (0 disables)?", "idle_minutes"),
+                keyed("Send if idle?", "idle_send"),
                 keyed("Log transcripts", "logging"),
                 keyed("Directory?", "directory"),
                 keyed("Filename?", "filename"),
@@ -150,6 +162,7 @@ pub(super) fn choices(template: &str, label: &str) -> Option<&'static [&'static 
         "Login method?" => &["inherit", "template", "prompts", "manual"],
         "Security (plain or tls)?" => &["plain", "tls"],
         "Auto connect (on or off)?" => &["off", "on"],
+        "Connect at Startup (on or off)?" => &["off", "on"],
         "Login (manual, template or prompts)?" if template.starts_with("world add ") => {
             &["", "manual", "template", "prompts"]
         }
@@ -412,6 +425,9 @@ mod tests {
                 "",
                 "",
                 "",
+                "",
+                "",
+                "",
             ],
         )
         .unwrap();
@@ -439,6 +455,9 @@ mod tests {
                 "Password please",
                 "off",
                 "on",
+                "",
+                "",
+                "",
             ],
         )
         .unwrap();
@@ -471,6 +490,9 @@ mod tests {
                     "",
                     "",
                     "",
+                    "",
+                    "",
+                    "",
                     ""
                 ]
             )
@@ -489,6 +511,9 @@ mod tests {
                 "A \"quoted\" name",
                 "",
                 "true",
+                "",
+                "",
+                "",
                 "",
                 "",
                 "",

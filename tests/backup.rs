@@ -52,6 +52,7 @@ fn populate(store: &ConfigStore) {
         auto_login: true,
         login: Default::default(),
         logging: None,
+        ..Default::default()
     });
     store.save_worlds(&[world]).unwrap();
     let mut credentials = store.load_credentials().unwrap();

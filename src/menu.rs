@@ -798,7 +798,9 @@ impl App {
                 } else if controls::MENU.iter().any(|&(_, t)| group == t) {
                     self.controls.command(&cmd)?
                 } else if profiles::MENU.iter().any(|&(_, t)| group == t) {
-                    profiles::manage(&self.store, &cmd)?
+                    let message = profiles::manage(&self.store, &cmd)?;
+                    self.refresh_idle_settings()?;
+                    message
                 } else {
                     let msg = if automation_command(group) {
                         self.rule_panes_mut()?.command(&cmd)?
@@ -2454,6 +2456,7 @@ mod tests {
         };
         let (tx, _) = mpsc::sync_channel(1);
         app.sessions.push(Session {
+            last_send: std::time::Instant::now(),
             id: 1,
             target: SessionTarget::World {
                 world_id: "local".into(),
@@ -2580,7 +2583,7 @@ mod tests {
         assert!(app.frame().0.join("\n").contains("saved_secret"));
         press(&mut app, b"\x03\r");
         assert!(!app.frame().0.join("\n").contains("saved_secret"));
-        press(&mut app, b"\x1b[23~\t\t\t\r");
+        press(&mut app, b"\x1b[23~\x1b[A\x1b[A\x1b[A\r");
         assert_eq!(app.notice, "No changes");
         assert_eq!(
             app.store.load_credentials().unwrap().credentials["home/hero"].password,
@@ -2614,10 +2617,9 @@ mod tests {
             let screen = app.frame().0.join("\n");
             assert!(screen.contains("Password") && !screen.contains(password));
             app.key(action("tab")).unwrap(); // Login method
-            if password != secret {
-                app.key(action("tab")).unwrap(); // Logging
-            }
-            app.key(action("tab")).unwrap(); // Confirm
+            for _ in 0..4 {
+                app.key(action("up")).unwrap();
+            } // Confirm
             app.key(action("enter")).unwrap();
             assert_eq!(
                 app.overlay.as_ref().unwrap().title,
@@ -2905,7 +2907,9 @@ mod tests {
         let screen = app.frame().0.join("\n");
         assert!(screen.contains("Al") && screen.contains("inherit (prompts)"));
         assert!(!screen.contains("Credential key") && !screen.contains("Auto login"));
-        for key in ["down", "down", "down", "left", "down", "down", "enter"] {
+        for key in [
+            "down", "down", "down", "left", "up", "up", "up", "up", "enter",
+        ] {
             app.key(action(key)).unwrap();
         }
         expected.characters[0].auto_login = false;
@@ -3117,6 +3121,9 @@ mod tests {
         app.key(action("right")).unwrap(); // Disable GMCP.
         app.key(action("enter")).unwrap();
         app.key(action("enter")).unwrap();
+        for _ in 0..3 {
+            app.key(action("enter")).unwrap();
+        }
         assert!(profiles::list(&app.store).is_empty());
         app.key(action("enter")).unwrap();
         let world = app.store.load_worlds().unwrap().remove(0);
@@ -3139,7 +3146,7 @@ mod tests {
         for _ in 0..10 {
             app.key(action("down")).unwrap();
         }
-        for key in ["right", "down", "down", "enter"] {
+        for key in ["right", "down", "down", "down", "down", "down", "enter"] {
             app.key(action(key)).unwrap();
         }
         assert_eq!(
@@ -3304,7 +3311,7 @@ mod tests {
         for _ in 0..3 {
             app.key(action("right")).unwrap();
         }
-        for _ in 0..6 {
+        for _ in 0..9 {
             app.key(action("tab")).unwrap();
         }
         app.key(action("enter")).unwrap();

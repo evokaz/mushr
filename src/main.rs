@@ -17,8 +17,10 @@ use std::{
 };
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
+mod idle;
 mod menu;
 mod network;
+mod startup;
 use menu::Overlay;
 type Result<T> = std::result::Result<T, String>;
 enum Event {
@@ -51,6 +53,7 @@ struct Session {
     prompt_seen: String,
     tx: SyncSender<Command>,
     connected: bool,
+    last_send: Instant,
     echo: bool,
     hidden: bool,
     secret: String,
@@ -66,7 +69,7 @@ fn plain(line: &[Cell]) -> String {
     line.iter().map(|c| c.ch).collect()
 }
 impl Session {
-    fn send(&self, text: &str) -> Result<()> {
+    fn send(&mut self, text: &str) -> Result<()> {
         if !self.connected {
             return Err("Disconnected".into());
         }
@@ -75,7 +78,9 @@ impl Session {
         }
         self.tx
             .try_send(Command::Send(Telnet::encode_command(text)))
-            .map_err(|_| "Connection busy or closed".into())
+            .map_err(|_| "Connection busy or closed")?;
+        self.last_send = Instant::now();
+        Ok(())
     }
     fn sensitive(&self) -> bool {
         self.echo || self.hidden || self.player.sensitive()
@@ -432,9 +437,28 @@ impl App {
                 }
             }
         }
+        let restored_count = self.sessions.len();
+        if let Ok(worlds) = &worlds {
+            for profile in startup::profiles(worlds) {
+                let target = SessionTarget::World {
+                    world_id: profile.world.id.clone(),
+                    character_id: profile.character.as_ref().map(|c| c.id.clone()),
+                };
+                if !self.sessions.iter().any(|s| s.target == target)
+                    && let Err(error) = self.open_target(profile, target, OpenMode::Connect)
+                {
+                    errors.push(error);
+                }
+            }
+        } else if errors.is_empty()
+            && let Err(error) = worlds
+        {
+            errors.push(error);
+            can_prune = false;
+        }
         self.active = selected.unwrap_or(0);
         if can_prune
-            && !errors.is_empty()
+            && (!errors.is_empty() || self.sessions.len() != restored_count)
             && let Err(e) = self.save_open_sessions()
         {
             errors.push(e);
@@ -456,7 +480,10 @@ impl App {
                 disconnected,
                 !disconnected
                     && matches!(&target, SessionTarget::World { .. })
-                    && p.world.auto_connect,
+                    && (p.world.auto_connect
+                        || p.character
+                            .as_ref()
+                            .map_or(p.world.connect_at_startup, |c| c.connect_at_startup)),
             ),
         };
         let w = &p.world;
@@ -498,6 +525,7 @@ impl App {
             prompt_seen: String::new(),
             tx,
             connected: false,
+            last_send: Instant::now(),
             echo: false,
             hidden: false,
             secret: String::new(),
@@ -542,6 +570,7 @@ impl App {
         match event {
             Event::Connected(_) => {
                 s.connected = true;
+                s.last_send = Instant::now();
                 s.info = "Connected".into();
                 let commands = s.player.connected();
                 s.login(commands)
@@ -632,6 +661,10 @@ fn main() -> io::Result<()> {
             app.resize_sessions();
         }
         for s in &mut app.sessions {
+            if let Err(message) = s.tick_idle(Instant::now()) {
+                s.info = message;
+                dirty = true;
+            }
             if let Some(msg) = s.player.tick() {
                 s.info = msg;
                 dirty = true

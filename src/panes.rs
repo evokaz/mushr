@@ -1368,6 +1368,7 @@ mod tests {
             auto_login: false,
             login: Default::default(),
             logging: None,
+            ..Default::default()
         });
         global.store.save_worlds(&[world]).unwrap();
         global.command("alias add at attack $*").unwrap();

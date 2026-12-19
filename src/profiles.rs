@@ -519,6 +519,9 @@ fn manage_character(
                 username: args[4].clone(),
                 credential_key: None,
                 auto_login: false,
+                connect_at_startup: false,
+                idle_minutes: 0,
+                idle_send: String::new(),
                 login: Default::default(),
                 logging: None,
             };
@@ -676,6 +679,9 @@ fn apply_world_fields(mut world: WorldProfile, fields: &[String]) -> Result<Worl
             "port" => world.port = parse_port(value)?,
             "security" => world.security = parse_security(value)?,
             "auto-connect" => world.auto_connect = parse_bool(value)?,
+            "startup" => world.connect_at_startup = parse_bool(value)?,
+            "idle_minutes" => world.idle_minutes = parse_idle_minutes(value)?,
+            "idle_send" => world.idle_send = value.to_owned(),
             "login" => world.login_mode = parse_login_mode(value)?,
             "template" => world.connect_template = (!value.is_empty()).then(|| value.to_owned()),
             "username-prompt" => world.username_prompt = value.to_owned(),
@@ -741,6 +747,9 @@ fn apply_character_fields(
                 character.login.password_prompt = (!value.is_empty()).then(|| value.to_owned())
             }
             "auto" | "auto-login" => character.auto_login = parse_bool(value)?,
+            "startup" => character.connect_at_startup = parse_bool(value)?,
+            "idle_minutes" => character.idle_minutes = parse_idle_minutes(value)?,
+            "idle_send" => character.idle_send = value.to_owned(),
             "logging" | "enabled" | "timestamps" | "commands" | "ansi" | "directory"
             | "filename" | "rotation" => {
                 if key == "logging" && value == "inherit" {
@@ -759,6 +768,12 @@ fn apply_character_fields(
         }
     }
     Ok(())
+}
+
+fn parse_idle_minutes(value: &str) -> Result<u32, String> {
+    value
+        .parse()
+        .map_err(|_| "Idle minutes must be a nonnegative integer".into())
 }
 
 fn parse_port(value: &str) -> Result<u16, String> {
@@ -930,6 +945,11 @@ impl Player {
                 _ => None,
             })
             .collect()
+    }
+
+    /// Idle commands must wait until the automatic login flow has finished.
+    pub fn idle_ready(&self) -> bool {
+        self.login.state() == LoginState::Complete
     }
 
     /// Feed server text to the prompt matcher and return any login commands to send.
@@ -1172,6 +1192,33 @@ mod tests {
     }
 
     #[test]
+    fn startup_and_idle_settings_are_opt_in_and_editable() {
+        let store = store("startup-idle");
+        manage(&store, "world add Home localhost 4201").unwrap();
+        manage(&store, "character add Home hero Hero Hero").unwrap();
+        let world = store.load_worlds().unwrap().remove(0);
+        assert!(!world.connect_at_startup && world.idle_minutes == 0);
+        assert!(!world.characters[0].connect_at_startup && world.characters[0].idle_minutes == 0);
+        manage(
+            &store,
+            "world edit Home startup=on idle_minutes=5 idle_send=look",
+        )
+        .unwrap();
+        manage(
+            &store,
+            "character edit Home hero startup=on idle_minutes=10 idle_send=pose",
+        )
+        .unwrap();
+        assert!(manage(&store, "world edit Home idle_minutes=-1").is_err());
+        assert!(manage(&store, "character edit Home hero idle_send=").is_err());
+        let world = store.load_worlds().unwrap().remove(0);
+        assert!(world.connect_at_startup && world.idle_minutes == 5 && world.idle_send == "look");
+        assert!(world.characters[0].connect_at_startup && world.characters[0].idle_minutes == 10);
+        assert_eq!(world.characters[0].idle_send, "pose");
+        let _ = fs::remove_dir_all(store.paths.root);
+    }
+
+    #[test]
     fn world_protocols_preserve_legacy_defaults_and_validate_before_saving() {
         use crate::config::protocols;
         let store = store("world-protocols");
@@ -1323,6 +1370,7 @@ mod tests {
             auto_login: true,
             login: Default::default(),
             logging: None,
+            ..Default::default()
         });
         store.save_worlds(&[world.clone()]).unwrap();
         let mut credentials = CredentialsFile::default();
@@ -1343,6 +1391,7 @@ mod tests {
                 auto_login: true,
                 login: Default::default(),
                 logging: None,
+                ..Default::default()
             }),
         };
         let mut player = Player::new(&store, &profile).unwrap();

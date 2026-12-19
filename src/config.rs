@@ -127,7 +127,7 @@ pub struct CharacterLogin {
     pub password_prompt: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub struct CharacterProfile {
     pub id: String,
     pub name: String,
@@ -138,6 +138,13 @@ pub struct CharacterProfile {
     pub credential_key: Option<String>,
     #[serde(default)]
     pub auto_login: bool,
+    #[serde(default)]
+    pub connect_at_startup: bool,
+    /// Minutes of user inactivity before sending `idle_send`. Zero disables it.
+    #[serde(default)]
+    pub idle_minutes: u32,
+    #[serde(default)]
+    pub idle_send: String,
     #[serde(default)]
     pub login: CharacterLogin,
     /// Character-level overrides. `None` inherits the world setting.
@@ -155,6 +162,13 @@ pub struct WorldProfile {
     pub security: Security,
     #[serde(default)]
     pub auto_connect: bool,
+    #[serde(default)]
+    pub connect_at_startup: bool,
+    /// Minutes of user inactivity before sending `idle_send`. Zero disables it.
+    #[serde(default)]
+    pub idle_minutes: u32,
+    #[serde(default)]
+    pub idle_send: String,
     #[serde(default)]
     pub login_mode: LoginMode,
     /// A template such as `connect {name} {password}` for MUSH/MUX worlds.
@@ -210,6 +224,9 @@ impl WorldProfile {
             port,
             security: Security::Plain,
             auto_connect: false,
+            connect_at_startup: false,
+            idle_minutes: 0,
+            idle_send: String::new(),
             login_mode: LoginMode::Manual,
             connect_template: None,
             username_prompt: default_username_prompt(),
@@ -673,9 +690,17 @@ mod tests {
             auto_login: true,
             login: Default::default(),
             logging: None,
+            ..Default::default()
         });
         let mut legacy = serde_json::to_value(&world).unwrap();
         legacy.as_object_mut().unwrap().remove("auto_connect");
+        for field in ["connect_at_startup", "idle_minutes", "idle_send"] {
+            legacy.as_object_mut().unwrap().remove(field);
+            legacy["characters"][0]
+                .as_object_mut()
+                .unwrap()
+                .remove(field);
+        }
         legacy["inherit_history"] = serde_json::json!(false);
         legacy["history"] = serde_json::json!({"limit": 25, "persist": true});
         legacy["characters"][0]["history"] = serde_json::json!({"limit": 50});

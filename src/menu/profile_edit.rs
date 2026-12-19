@@ -126,6 +126,19 @@ impl Form {
                 ],
             )
         };
+        let (startup, idle_minutes, idle_send) = match character {
+            Some(c) => (c.connect_at_startup, c.idle_minutes, &c.idle_send),
+            None => (
+                world.connect_at_startup,
+                world.idle_minutes,
+                &world.idle_send,
+            ),
+        };
+        values.extend([
+            protocol_flag(startup).into(),
+            idle_minutes.to_string(),
+            idle_send.clone(),
+        ]);
         let logging = character
             .and_then(|c| c.logging.as_ref())
             .unwrap_or(&world.logging);
@@ -157,6 +170,44 @@ impl Form {
 mod tests {
     use super::*;
     use mushr::automation::parse_command;
+
+    #[test]
+    fn startup_and_idle_settings_are_editable_for_both_profiles() {
+        let world = WorldProfile::new("world", "World", "example.org", 4201);
+        let character = CharacterProfile {
+            id: "hero".into(),
+            name: "Hero".into(),
+            username: "Hero".into(),
+            auto_login: false,
+            login: Default::default(),
+            credential_key: None,
+            logging: None,
+            connect_at_startup: false,
+            idle_minutes: 0,
+            idle_send: String::new(),
+        };
+        for (template, target) in [
+            ("world edit <world> <field=value> ...", None),
+            (
+                "character edit <world> <character> <field=value> ...",
+                Some(&character),
+            ),
+        ] {
+            let form = Form::for_profile(template, &world, target, (true, true));
+            let profile = form.profile.as_ref().unwrap();
+            let mut values: Vec<&str> = profile.original.iter().map(String::as_str).collect();
+            let index = |key| profile.keys.iter().position(|k| *k == key).unwrap();
+            assert_eq!(values[index("startup")], "off");
+            assert_eq!(values[index("idle_minutes")], "0");
+            values[index("startup")] = "on";
+            values[index("idle_minutes")] = "5";
+            values[index("idle_send")] = "look around";
+            let args = parse_command(&profile.command(&values).unwrap()).unwrap();
+            assert!(args.contains(&"startup=on".into()));
+            assert!(args.contains(&"idle_minutes=5".into()));
+            assert!(args.contains(&"idle_send=look around".into()));
+        }
+    }
 
     #[test]
     fn world_auto_connect_is_visible_and_editable() {
@@ -191,6 +242,9 @@ mod tests {
             login: Default::default(),
             credential_key: None,
             logging: None,
+            connect_at_startup: false,
+            idle_minutes: 0,
+            idle_send: String::new(),
         };
         for (template, character) in [
             ("world edit <world> <field=value> ...", None),
@@ -247,6 +301,9 @@ mod tests {
             login: Default::default(),
             credential_key: None,
             logging: None,
+            connect_at_startup: false,
+            idle_minutes: 0,
+            idle_send: String::new(),
         };
         let form = Form::for_profile(
             "character edit <world> <character> <field=value> ...",
@@ -388,6 +445,9 @@ mod tests {
             login: Default::default(),
             credential_key: Some("world/hero".into()),
             logging: None,
+            connect_at_startup: false,
+            idle_minutes: 0,
+            idle_send: String::new(),
         };
         let form = Form::for_profile(
             "character edit <world> <character> <field=value> ...",

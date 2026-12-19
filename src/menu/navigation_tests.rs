@@ -54,7 +54,7 @@ fn fill(app: &mut App, values: &[&str]) {
         }
         app.key(action("tab")).unwrap();
     }
-    for _ in values.len()..11 {
+    for _ in values.len()..14 {
         app.key(action("tab")).unwrap();
     }
     app.key(action("enter")).unwrap();
@@ -100,6 +100,9 @@ fn profile_actions_return_to_refreshed_worlds_dashboard() {
         if !value.is_empty() {
             app.key(Key::Paste(value.into())).unwrap();
         }
+        app.key(action("tab")).unwrap();
+    }
+    for _ in 0..3 {
         app.key(action("tab")).unwrap();
     }
     app.key(action("enter")).unwrap();
@@ -400,7 +403,9 @@ fn character_login_selector_shows_only_relevant_fields() {
     app.key(Key::Paste("Account:".into())).unwrap();
     app.key(action("tab")).unwrap();
     app.key(Key::Paste("Code:".into())).unwrap();
-    app.key(action("tab")).unwrap();
+    for _ in 0..4 {
+        app.key(action("tab")).unwrap();
+    }
     app.key(action("enter")).unwrap();
     let worlds = app.store.load_worlds().unwrap();
     let c = &worlds[0].characters[0];
@@ -1039,4 +1044,66 @@ fn automation_lists_copy_and_move_rules_using_the_target_tree() {
         assert_eq!(count(&destination), 1);
         std::fs::remove_dir_all(root).unwrap();
     }
+}
+
+#[test]
+fn idle_commands_follow_profile_edits_and_outbound_activity() {
+    let (mut app, _events, root) = test_app();
+    profiles::manage(&app.store, "world add Home localhost 4201").unwrap();
+    profiles::manage(&app.store, "character add Home Hero Hero").unwrap();
+    for (_, profile) in profiles::list(&app.store) {
+        let target = SessionTarget::World {
+            world_id: profile.world.id.clone(),
+            character_id: profile.character.as_ref().map(|c| c.id.clone()),
+        };
+        app.open_target(
+            profile,
+            target,
+            OpenMode::Restore {
+                disconnected: false,
+            },
+        )
+        .unwrap();
+    }
+    let (tx, rx) = mpsc::sync_channel(8);
+    for s in &mut app.sessions {
+        s.tx = tx.clone();
+        s.connected = true;
+        s.player.connected();
+        s.tick_idle(Instant::now() + Duration::from_secs(3600))
+            .unwrap();
+    }
+    assert!(rx.try_recv().is_err());
+    profiles::manage(&app.store, "world edit Home idle_minutes=1 idle_send=look").unwrap();
+    app.refresh_idle_settings().unwrap();
+    let minute = Duration::from_secs(60);
+    app.sessions[1].tick_idle(Instant::now() + minute).unwrap();
+    let s = &mut app.sessions[0];
+    s.editor.set_text("draft");
+    s.tick_idle(s.last_send + minute - Duration::from_millis(1))
+        .unwrap();
+    assert!(rx.try_recv().is_err());
+    s.tick_idle(s.last_send + minute).unwrap();
+    assert!(matches!(rx.try_recv(), Ok(Command::Send(b)) if b == Telnet::encode_command("look")));
+    assert_eq!(s.editor.text(), "draft");
+    s.last_send -= minute;
+    s.send("north").unwrap();
+    s.tick_idle(Instant::now()).unwrap();
+    assert!(matches!(rx.try_recv(), Ok(Command::Send(b)) if b == Telnet::encode_command("north")));
+    s.hidden = true;
+    s.tick_idle(s.last_send + minute).unwrap();
+    s.hidden = false;
+    s.connected = false;
+    s.tick_idle(s.last_send + minute).unwrap();
+    assert!(rx.try_recv().is_err());
+    profiles::manage(
+        &app.store,
+        "character edit Home Hero idle_minutes=2 idle_send=who",
+    )
+    .unwrap();
+    app.refresh_idle_settings().unwrap();
+    let hero = &mut app.sessions[1];
+    hero.tick_idle(hero.last_send + minute * 2).unwrap();
+    assert!(matches!(rx.try_recv(), Ok(Command::Send(b)) if b == Telnet::encode_command("who")));
+    std::fs::remove_dir_all(root).unwrap();
 }

@@ -8,7 +8,7 @@ Install a current stable Rust toolchain. Linux builds also need pkg-config and O
 
 On your first launch, the menu opens with **Worlds** selected. Press Right, then choose **Quick connect** and enter a host and port. Enter `tls` in Security for certificate-verified TLS. Leaving Security blank uses plain TCP and sends traffic and passwords unencrypted. On the command line, use `tls://host:port` or `host:port`.
 
-When you quit and start mushr again without an address, it [reopens your tabs](docs/profiles.md#reopening-worlds) and returns to the last active world. Tabs reopen **offline by default**. Type `/reconnect` to connect the active tab, or enable **Auto connect** in **Add world** or **Edit world** to connect that world on startup.
+When you quit and start mushr again without an address, it [reopens your tabs](docs/profiles.md#reopening-worlds) and returns to the last active world. Tabs reopen **offline by default**. Type `/reconnect` to connect the active tab, or enable **Connect at Startup** on a saved world or character to open it automatically, even if its tab was closed.
 
 ## Save a world
 

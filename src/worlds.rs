@@ -13,6 +13,7 @@ pub enum ValidationError {
     EmptyCharacterId,
     DuplicateCharacterId(String),
     CharacterNeedsUsername(String),
+    IdleNeedsCommand(String),
 }
 
 impl fmt::Display for ValidationError {
@@ -31,6 +32,7 @@ impl fmt::Display for ValidationError {
             Self::CharacterNeedsUsername(id) => {
                 write!(output, "auto-login character {id} needs a username")
             }
+            Self::IdleNeedsCommand(id) => write!(output, "idle sending for {id} needs a command"),
         }
     }
 }
@@ -57,6 +59,9 @@ pub fn validate_world(profile: &WorldProfile) -> Result<(), ValidationError> {
     if profile.port == 0 {
         return Err(ValidationError::InvalidPort);
     }
+    if profile.idle_minutes > 0 && profile.idle_send.trim().is_empty() {
+        return Err(ValidationError::IdleNeedsCommand(profile.id.clone()));
+    }
     let mut ids = std::collections::BTreeSet::new();
     for character in &profile.characters {
         if character.id.trim().is_empty() {
@@ -69,6 +74,9 @@ pub fn validate_world(profile: &WorldProfile) -> Result<(), ValidationError> {
             return Err(ValidationError::CharacterNeedsUsername(
                 character.id.clone(),
             ));
+        }
+        if character.idle_minutes > 0 && character.idle_send.trim().is_empty() {
+            return Err(ValidationError::IdleNeedsCommand(character.id.clone()));
         }
     }
     Ok(())
@@ -241,6 +249,7 @@ mod tests {
             auto_login: true,
             login: Default::default(),
             logging: None,
+            ..Default::default()
         });
         assert!(matches!(
             catalog.add(invalid),

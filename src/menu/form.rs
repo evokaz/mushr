@@ -132,6 +132,8 @@ impl Form {
         };
         if template.starts_with("world add ") {
             form.fields[4].1.set_text("off");
+            form.fields[11].1.set_text("off");
+            form.fields[12].1.set_text("0");
         }
         form
     }
@@ -147,6 +149,8 @@ impl Form {
         form.character_world = Some(world.id.clone());
         form.inherited_login = Some(world.login_mode.clone());
         form.fields[4].1.set_text("manual");
+        form.fields[8].1.set_text("off");
+        form.fields[9].1.set_text("0");
         form.fields.push(("Password", InputBuffer::new()));
         form
     }
@@ -277,7 +281,24 @@ impl Form {
         if self.template.starts_with("trigger add ") && self.focus == self.visible_fields().len() {
             return " Enter to save this trigger".into();
         }
-        self.default_hint().into()
+        match self
+            .visible_fields()
+            .get(self.focus)
+            .map(|&i| self.fields[i].0)
+        {
+            Some("Auto connect (on or off)?") => {
+                " ← → Reconnect restored tabs for this world and its characters."
+            }
+            Some("Connect at Startup (on or off)?") => {
+                " ← → Open this profile on startup even if its tab was closed."
+            }
+            Some("Idle minutes (0 disables)?") => {
+                " Send after this many minutes without an outgoing command. Zero turns it off."
+            }
+            Some("Send if idle?") => " Send this line once per idle interval. Saved as plain text.",
+            _ => self.default_hint(),
+        }
+        .into()
     }
 
     fn default_hint(&self) -> &'static str {
@@ -649,6 +670,7 @@ impl App {
             .1
             .text();
         self.notice = profiles::save_character_with_password(&self.store, command, password)?;
+        self.refresh_idle_settings()?;
         self.finish_form();
         Ok(())
     }
@@ -762,8 +784,8 @@ impl App {
         if template.starts_with("world add ") {
             // Leave untouched defaults inherited from the wildcard preference.
             let (gmcp, mccp2) = network::features(&self.store, "*")?;
-            if values[9..] == [protocol_flag(gmcp), protocol_flag(mccp2)] {
-                values[9..].fill("");
+            if values[9..11] == [protocol_flag(gmcp), protocol_flag(mccp2)] {
+                values[9..11].fill("");
             }
         }
         let command = if let Some(original) = &form.macro_original {

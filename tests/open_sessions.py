@@ -151,4 +151,21 @@ with tempfile.TemporaryDirectory() as home, listener() as quick:
         app.wait_for(b"Menu")
         assert not select.select([quick], [], [], .3)[0]
         app.quit()
+# Independent opt-ins open missing targets and reuse them on the next launch.
+with tempfile.TemporaryDirectory() as home, listener() as first, listener() as second:
+    with client(home) as app:
+        app.wait_for(b"Menu")
+        app.send(b"\x1b")
+        app.command(f"/world add First 127.0.0.1 {first.getsockname()[1]} plain startup=on")
+        app.wait_for(b"world added: first")
+        app.command(f"/world add Second 127.0.0.1 {second.getsockname()[1]} plain")
+        app.wait_for(b"world added: second")
+        app.command("/character add second Hero Hero startup=on")
+        app.wait_for(b"character added: second/hero")
+        app.quit()
+    for _ in range(2):
+        with client(home) as app, first.accept()[0], second.accept()[0]:
+            app.wait_for(b"Connected")
+            assert not select.select([first, second], [], [], .3)[0]
+            app.quit()
 print("open sessions restored")
