@@ -1,11 +1,12 @@
 use super::Panes;
 use crate::{
-    config::{SessionTarget, write_json_atomic},
+    config::{ConfigStore, SessionTarget, write_json_atomic},
     routing::ScrollbackSnapshot,
 };
 use serde::{Deserialize, Serialize};
 use std::{
     fs, io,
+    io::Read,
     path::PathBuf,
     thread,
     time::{Duration, Instant},
@@ -36,6 +37,66 @@ impl Recovery {
 }
 
 impl Panes {
+    /// Remove recovery checkpoints only. Command history shares the directory.
+    pub fn clear_saved_scrollback(store: &ConfigStore) -> io::Result<usize> {
+        let directory = store.paths.history_directory();
+        let entries = match fs::symlink_metadata(&directory) {
+            Ok(meta) if meta.is_dir() => fs::read_dir(directory)?,
+            Ok(_) => return Err(io::Error::other("Expected a local history directory")),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(0),
+            Err(error) => return Err(error),
+        };
+        let mut removed = 0;
+        for entry in entries {
+            let entry = entry?;
+            let name = entry.file_name();
+            let Some(key) = name
+                .to_str()
+                .and_then(|name| name.strip_prefix("scrollback-"))
+                .and_then(|name| name.strip_suffix(".history"))
+            else {
+                continue;
+            };
+            if key.len() == 16
+                && key.bytes().all(|byte| byte.is_ascii_hexdigit())
+                && entry.file_type()?.is_file()
+            {
+                // A world named "scrollback" with a hexadecimal character ID
+                // can produce the same filename. Check the atomic JSON writer's
+                // header without loading potentially large pane buffers.
+                const HEADER: &[u8] = b"{\n  \"target\":";
+                let mut header = [0; HEADER.len()];
+                let mut file = fs::File::open(entry.path())?;
+                match file.read_exact(&mut header) {
+                    Ok(()) if header == HEADER => {}
+                    Ok(()) => continue,
+                    Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => continue,
+                    Err(e) => return Err(e),
+                }
+                drop(file);
+                fs::remove_file(entry.path())?;
+                removed += 1;
+            }
+        }
+        Ok(removed)
+    }
+
+    /// Wait for any in-flight checkpoint before deleting saved files.
+    pub fn prepare_scrollback_clear(&mut self) {
+        if let Some(state) = &mut self.recovery {
+            let _ = state.finish();
+        }
+    }
+
+    /// Keep the live view while excluding existing lines from future saves.
+    pub fn scrollback_cleared(&mut self) {
+        self.router.forget_saved_lines();
+        self.output_changed = false;
+        if let Some(state) = &mut self.recovery {
+            state.next_save = Instant::now();
+        }
+    }
+
     pub fn open_scrollback(&mut self, target: &SessionTarget) -> io::Result<()> {
         if !self.store.load_settings()?.persist_scrollback {
             return Ok(());
@@ -134,5 +195,61 @@ impl Panes {
 impl Drop for Panes {
     fn drop(&mut self) {
         let _ = self.flush_scrollback();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::ConfigPaths;
+
+    #[test]
+    fn clear_removes_only_checkpoint_files() {
+        let root = std::env::temp_dir().join(format!(
+            "mushr-clear-scrollback-{}-{:?}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let store = ConfigStore::new(ConfigPaths::new(&root));
+        assert_eq!(Panes::clear_saved_scrollback(&store).unwrap(), 0);
+        let history = store.paths.history_directory();
+        fs::create_dir_all(&history).unwrap();
+        for name in [
+            "scrollback-0123456789abcdef.history",
+            "scrollback-fedcba9876543210.history",
+            "scrollback-not-a-checkpoint.history",
+            "commands.history",
+            "scrollback-0123456789abcdef.history.bak",
+        ] {
+            write_json_atomic(
+                &history.join(name),
+                &Checkpoint {
+                    target: SessionTarget::World {
+                        world_id: "alpha".into(),
+                        character_id: None,
+                    },
+                    output: ScrollbackSnapshot::default(),
+                },
+                true,
+            )
+            .unwrap();
+        }
+        let commands = history.join("scrollback-1111111111111111.history");
+        fs::write(&commands, "look\nsay hello\n").unwrap();
+        fs::create_dir(history.join("scrollback-0000000000000000.history")).unwrap();
+        assert_eq!(Panes::clear_saved_scrollback(&store).unwrap(), 2);
+        assert!(commands.exists());
+        assert!(history.join("commands.history").exists());
+        assert!(history.join("scrollback-not-a-checkpoint.history").exists());
+        assert!(
+            history
+                .join("scrollback-0123456789abcdef.history.bak")
+                .exists()
+        );
+        assert!(history.join("scrollback-0000000000000000.history").is_dir());
+        fs::remove_dir_all(root).unwrap();
     }
 }

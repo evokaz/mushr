@@ -149,3 +149,5 @@ Use `/settings scrollback persist=on` to save main and named pane output between
 Mushr saves changed output about every five seconds and again when the tab closes. A crash can lose output since the last completed save. Reopening the same world and character restores the saved lines without running triggers again. Quick connections are grouped by host, port and TLS setting. Tabs with the same target share a file, so the last save wins.
 
 Saved output can contain private conversations. Files are stored unencrypted under `history/scrollback-*.history` in the configuration directory. Running `/settings scrollback persist=off` disables recovery for newly opened tabs and leaves earlier files in place. Configuration backups exclude scrollback. Importing a backup or resetting to factory settings clears it.
+
+Choose **Clear saved scrollback** in **Settings → Scrollback settings** to remove saved output for all worlds, characters and quick connections. The prompt defaults to **Cancel**. Clearing leaves open panes, command history and transcripts intact. If persistence is enabled, only output received after clearing is saved again.

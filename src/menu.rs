@@ -20,6 +20,7 @@ enum Choice {
     ImportBackup(String),
     FactoryReset,
     ConfirmReset,
+    ClearSavedScrollback,
     Trigger(String),
     Alias(String),
     Macro(String),
@@ -39,6 +40,7 @@ enum Choice {
     Back,
 }
 type Items = Vec<(String, Choice)>;
+const CLEAR_SCROLLBACK_WARNING: &str = "Delete saved scrollback for all worlds, characters and quick connections? Live panes and command history will stay intact.";
 const RESET_WARNING: &str = "All worlds, characters, passwords, triggers, aliases, macros, settings and saved history will be deleted. Connections will close.";
 const IMPORT_WARNING: &str = "Import replaces all current worlds, characters, passwords, triggers, aliases, macros and settings. Saved history will be deleted and connections will close. Only import a trusted backup.";
 const EXPORT_WARNING: &str = "Backup includes plaintext passwords. Keep it private.";
@@ -582,6 +584,26 @@ impl App {
                 );
                 self.overlay.as_mut().unwrap().warning = Some(RESET_WARNING);
             }
+            ClearSavedScrollback => {
+                if !self.warning_fits(CLEAR_SCROLLBACK_WARNING, 5) {
+                    self.notice = "Resize the terminal to read the full warning".into();
+                    return Ok(());
+                }
+                // Stop outstanding writes before deleting any target's checkpoint.
+                for session in &mut self.sessions {
+                    session.panes.prepare_scrollback_clear();
+                }
+                let removed = Panes::clear_saved_scrollback(&self.store)
+                    .map_err(|e| format!("Could not clear all saved scrollback: {e}"))?;
+                for session in &mut self.sessions {
+                    session.panes.scrollback_cleared();
+                }
+                self.choose(Back)?;
+                self.notice = match removed {
+                    0 => "No saved scrollback found".into(),
+                    _ => "Saved scrollback cleared".into(),
+                };
+            }
             ConfirmReset => {
                 if !self.warning_fits(RESET_WARNING, 5) {
                     self.notice = "Resize the terminal to read the full warning".into();
@@ -900,6 +922,21 @@ impl App {
         }
         Ok(())
     }
+    fn confirm_clear_scrollback(&mut self) -> Result<()> {
+        self.overlay(
+            "Clear all saved scrollback?",
+            vec![
+                ("Cancel".into(), Choice::Back),
+                (
+                    "Clear saved scrollback".into(),
+                    Choice::ClearSavedScrollback,
+                ),
+            ],
+        );
+        self.overlay.as_mut().unwrap().warning = Some(CLEAR_SCROLLBACK_WARNING);
+        Ok(())
+    }
+
     fn save_scrollback_settings(
         &mut self,
         persist: Option<String>,

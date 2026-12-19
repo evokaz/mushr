@@ -1650,6 +1650,46 @@ mod tests {
     }
 
     #[test]
+    fn clear_waits_for_checkpoint_and_does_not_resave_live_lines() {
+        let (mut live, root) = panes();
+        let store = live.store.clone();
+        let target = crate::config::SessionTarget::World {
+            world_id: "alpha".into(),
+            character_id: None,
+        };
+        let mut settings = store.load_settings().unwrap();
+        settings.persist_scrollback = true;
+        store.save_settings(&settings).unwrap();
+        live.open_scrollback(&target).unwrap();
+        live.line(cells("old"));
+        live.tick_scrollback(std::time::Instant::now()).unwrap();
+        live.line(cells("unsaved"));
+        live.prepare_scrollback_clear();
+        assert_eq!(Panes::clear_saved_scrollback(&store).unwrap(), 1);
+        live.scrollback_cleared();
+        live.flush_scrollback().unwrap();
+        assert_eq!(
+            fs::read_dir(store.paths.history_directory())
+                .unwrap()
+                .count(),
+            0
+        );
+        assert_eq!(live.router.main().len(), 2);
+        live.line(cells("new"));
+        drop(live);
+        let mut reopened = Panes::new(&store, Some("alpha"), None).unwrap();
+        reopened.open_scrollback(&target).unwrap();
+        let saved: Vec<_> = reopened
+            .router
+            .main()
+            .visible(10)
+            .map(|line| line.raw.as_str())
+            .collect();
+        assert_eq!(saved, ["new"]);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn scrollback_is_opt_in_and_checkpointed_before_close() {
         use crate::config::SessionTarget;
         let (mut original, root) = panes();

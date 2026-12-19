@@ -514,10 +514,14 @@ impl Form {
         Ok(true)
     }
 
+    fn has_clear_scrollback(&self) -> bool {
+        self.template.starts_with("settings scrollback ")
+    }
+
     fn key(&mut self, key: Key, height: usize) -> bool {
         let visible = self.visible_fields();
         let button = visible.len();
-        let last = button + usize::from(self.profile.is_some());
+        let last = button + usize::from(self.profile.is_some() || self.has_clear_scrollback());
         match key {
             Key::Action(a) if a == "enter" && (button..=last).contains(&self.focus) => return true,
             Key::Action(a) if matches!(a.as_str(), "left" | "right") && self.focus >= button => {
@@ -545,7 +549,9 @@ impl Form {
                         self.focus = button;
                         return true;
                     }
-                    if self.profile.is_some() && (14..24).contains(&x) {
+                    if (self.profile.is_some() && (14..24).contains(&x))
+                        || (self.has_clear_scrollback() && (14..42).contains(&x))
+                    {
                         self.focus = last;
                         return true;
                     }
@@ -651,7 +657,13 @@ impl Form {
                 } else {
                     "  [ Confirm ]"
                 };
-                let delete = if self.profile.is_some() {
+                let delete = if self.has_clear_scrollback() {
+                    if self.focus == visible.len() + 1 {
+                        "\x1b[7m [ Clear saved scrollback ]\x1b[0m"
+                    } else {
+                        " [ Clear saved scrollback ]"
+                    }
+                } else if self.profile.is_some() {
                     if self.focus == visible.len() + 1 {
                         "\x1b[7m [ Delete ]\x1b[0m"
                     } else {
@@ -753,6 +765,9 @@ impl App {
         }
         let from = form.focus;
         let submit = form.key(key, height);
+        if submit && form.has_clear_scrollback() && form.focus == form.visible_fields().len() + 1 {
+            return self.confirm_clear_scrollback();
+        }
         if submit
             && let Some(profile) = &form.profile
             && form.focus == form.visible_fields().len() + 1

@@ -441,6 +441,79 @@ fn scrollback_limit_follows_active_profile_while_persistence_is_global() {
 }
 
 #[test]
+fn clear_saved_scrollback_requires_confirmation() {
+    for active in [false, true] {
+        let (mut app, _rx, root) = test_app();
+        let mut settings = app.store.load_settings().unwrap();
+        settings.persist_scrollback = true;
+        app.store.save_settings(&settings).unwrap();
+        if active {
+            profiles::manage(&app.store, "world add alpha Alpha localhost 1").unwrap();
+            let (_, profile) = profiles::list(&app.store).into_iter().next().unwrap();
+            app.open_target(
+                profile,
+                SessionTarget::World {
+                    world_id: "alpha".into(),
+                    character_id: None,
+                },
+                OpenMode::Restore { disconnected: true },
+            )
+            .unwrap();
+        }
+        let history_dir = app.store.paths.history_directory();
+        let mut fixture = Panes::new(&app.store, Some("fixture"), None).unwrap();
+        fixture
+            .open_scrollback(&SessionTarget::World {
+                world_id: "fixture".into(),
+                character_id: None,
+            })
+            .unwrap();
+        fixture.line(Vec::new());
+        fixture.flush_scrollback().unwrap();
+        drop(fixture);
+        let scrollback = std::fs::read_dir(&history_dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| {
+                path.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with("scrollback-")
+            })
+            .unwrap();
+        let commands = history_dir.join("alpha.history");
+        std::fs::write(&commands, b"saved commands").unwrap();
+
+        let open_clear = |app: &mut App| {
+            app.menu("Settings");
+            open_form(app, "Scrollback settings");
+            // Move past the fields and Save to the clear button.
+            for _ in 0..if active { 3 } else { 2 } {
+                app.key(action("tab")).unwrap();
+            }
+            app.key(action("enter")).unwrap();
+            assert!(
+                app.overlay
+                    .as_ref()
+                    .unwrap()
+                    .items
+                    .iter()
+                    .any(|(label, _)| { label == "Clear saved scrollback" })
+            );
+        };
+        open_clear(&mut app);
+        app.key(action("enter")).unwrap(); // Cancel is selected initially.
+        assert!(scrollback.exists());
+        open_clear(&mut app);
+        app.key(action("down")).unwrap();
+        app.key(action("enter")).unwrap();
+        assert!(!scrollback.exists());
+        assert_eq!(std::fs::read(commands).unwrap(), b"saved commands");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[test]
 fn nested_form_returns_to_appearance_and_keeps_settings_parent() {
     let (mut app, _rx, root) = test_app();
     app.menu("Settings");

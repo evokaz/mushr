@@ -160,18 +160,24 @@ impl OutputRouter {
         self.capacity
     }
 
-    /// Capture all retained lines, including lines above the current viewport.
+    /// Keep the display intact while excluding existing output from future saves.
+    pub(crate) fn forget_saved_lines(&mut self) {
+        self.main.forget_saved_lines();
+        for buffer in self.spawns.values_mut() {
+            buffer.forget_saved_lines();
+        }
+    }
+
+    /// Capture eligible lines, including those above the current viewport.
     pub fn snapshot(&self) -> ScrollbackSnapshot {
         ScrollbackSnapshot {
-            main: self.main.visible_at(usize::MAX, 0).cloned().collect(),
+            main: self.main.recoverable_lines().cloned().collect(),
             spawns: self
                 .spawns
                 .iter()
-                .map(|(name, buffer)| {
-                    (
-                        name.clone(),
-                        buffer.visible_at(usize::MAX, 0).cloned().collect(),
-                    )
+                .filter_map(|(name, buffer)| {
+                    let lines: Vec<_> = buffer.recoverable_lines().cloned().collect();
+                    (!lines.is_empty()).then(|| (name.clone(), lines))
                 })
                 .collect(),
         }
@@ -298,6 +304,33 @@ fn unix_seconds() -> u64 {
 mod tests {
     use super::*;
     use crate::automation::{TriggerAction, TriggerRule};
+
+    #[test]
+    fn clearing_recovery_keeps_live_output_and_saves_only_new_lines() {
+        let mut router = OutputRouter::new(3);
+        router.route_ansi("old");
+        router.route_ansi("repeat");
+        router
+            .ensure_spawn("pages")
+            .push(StyledLine::from_ansi("old"));
+        router.forget_saved_lines();
+        assert_eq!(router.main().len(), 2);
+        assert_eq!(router.spawn("pages").unwrap().len(), 1);
+        assert!(router.snapshot().main.is_empty());
+        assert!(router.snapshot().spawns.is_empty());
+        router.route_ansi("repeat");
+        router
+            .ensure_spawn("pages")
+            .push(StyledLine::from_ansi("new"));
+        router.set_capacity(2);
+        let saved = router.snapshot();
+        assert_eq!(saved.main.len(), 1);
+        assert_eq!(saved.main[0].raw, "repeat");
+        assert_eq!(saved.spawns["pages"].len(), 1);
+        assert_eq!(saved.spawns["pages"][0].raw, "new");
+        router.route_ansi("next");
+        assert_eq!(router.snapshot().main.len(), 2);
+    }
 
     #[test]
     fn snapshot_restores_styled_lines_without_replaying_triggers() {

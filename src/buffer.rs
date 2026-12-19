@@ -8,6 +8,8 @@ pub struct Scrollback<T> {
     weights: VecDeque<usize>,
     weight: usize,
     offset: usize,
+    // Number of newest lines eligible for the next recovery checkpoint.
+    recoverable: usize,
 }
 impl<T> Scrollback<T> {
     pub fn new(capacity: usize) -> Self {
@@ -17,6 +19,7 @@ impl<T> Scrollback<T> {
             weights: VecDeque::new(),
             weight: 0,
             offset: 0,
+            recoverable: 0,
         }
     }
     pub fn push(&mut self, line: T) {
@@ -35,6 +38,7 @@ impl<T> Scrollback<T> {
                 .weight
                 .saturating_sub(self.weights.pop_front().unwrap_or(0));
         }
+        self.recoverable = (self.recoverable + 1).min(self.lines.len());
         self.offset = self.offset.min(self.lines.len().saturating_sub(1));
     }
     pub fn set_capacity(&mut self, capacity: usize) {
@@ -45,7 +49,14 @@ impl<T> Scrollback<T> {
                 .weight
                 .saturating_sub(self.weights.pop_front().unwrap_or_default());
         }
+        self.recoverable = self.recoverable.min(self.lines.len());
         self.offset = self.offset.min(self.lines.len().saturating_sub(1));
+    }
+    pub(crate) fn forget_saved_lines(&mut self) {
+        self.recoverable = 0;
+    }
+    pub(crate) fn recoverable_lines(&self) -> impl Iterator<Item = &T> {
+        self.visible_at(self.recoverable, 0)
     }
     pub fn scroll_up(&mut self, count: usize) {
         self.offset = self
