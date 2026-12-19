@@ -7,7 +7,7 @@ written into a world profile.
 
 Open **Worlds** (F3) to browse the **Saved worlds** tree. Press Enter on a world or character to connect, or to open its tab if already connected. Press `e` to edit or Delete to delete the selected entry. Open **Settings** (F2 → Settings) for history and a summary of saved settings. Use Tab or the Up and Down keys to move between form fields. Enter names with spaces directly and select **Confirm** to apply. The examples below show command syntax. When typing slash commands, enclose names containing spaces in double quotes.
 
-In **Add world**, only Name, Host, and Port are required. You can set Login to **template** and enter a connection template, or choose **prompts** and enter the text the server displays for the username and password. Blank fields keep their defaults, including manual login and the prompt strings `name` and `password`.
+In **Add world**, only Name, Host, and Port are required. Set Login to **template** to show the Template field, or choose **prompts** to show Username prompt and Password prompt. Leaving Login blank or choosing **manual** hides all three fields. Switching modes keeps your entries until you confirm, when only the fields for the selected mode are saved. Blank fields keep their defaults, including manual login and the prompt strings `name` and `password`.
 
 The **Saved worlds** tree shows saved worlds with their characters underneath. Worlds without characters stay visible. Type `/character list` to list all characters, or `/character list <world>` to see IDs, names, and usernames for one world.
 

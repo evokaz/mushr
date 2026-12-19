@@ -340,6 +340,14 @@ impl Form {
         }
     }
 
+    fn world_add_field_visible(&self, index: usize) -> bool {
+        match index {
+            6 => self.fields[5].1.text() == "template",
+            7 | 8 => self.fields[5].1.text() == "prompts",
+            _ => true,
+        }
+    }
+
     // Keep the command fields intact while navigating only the visible rows.
     fn visible_fields(&self) -> Vec<usize> {
         let mut rows = if self.inherited_login.is_some() {
@@ -356,6 +364,10 @@ impl Form {
             }
             rows.extend(8..self.fields.len() - 1);
             rows
+        } else if self.template.starts_with("world add ") {
+            (0..self.fields.len())
+                .filter(|&i| self.world_add_field_visible(i))
+                .collect()
         } else {
             (0..self.fields.len()).collect()
         };
@@ -782,6 +794,12 @@ impl App {
         }
         let template = form.template;
         if template.starts_with("world add ") {
+            // Keep drafts when switching modes, but submit only the active login fields.
+            for (index, value) in values.iter_mut().enumerate() {
+                if !form.world_add_field_visible(index) {
+                    *value = "";
+                }
+            }
             // Leave untouched defaults inherited from the wildcard preference.
             let (gmcp, mccp2) = network::features(&self.store, "*")?;
             if values[9..11] == [protocol_flag(gmcp), protocol_flag(mccp2)] {

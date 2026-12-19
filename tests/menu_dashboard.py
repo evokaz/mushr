@@ -68,7 +68,7 @@ with tempfile.TemporaryDirectory() as home:
         time.sleep(0.15)
         key(b"\x1b[C\x1b[B\r")  # Add world
         wait_for(b"Add world", b"Host", b"Port", b"Auto connect")
-        key(b"Menu Town\tmenu.example\t4201\t\x1b[C\t\x1b[C" + b"\t" * 10 + b"\r")
+        key(b"Menu Town\tmenu.example\t4201\t\x1b[C\t\x1b[C" + b"\t" * 7 + b"\r")
         wait_for(b"world added: menu-town")
         worlds, = Path(home).rglob("worlds.json")
         assert json.loads(worlds.read_text())["data"][0]["auto_connect"] is True

@@ -3073,7 +3073,7 @@ mod tests {
         }
         app.key(action("enter")).unwrap();
         for _ in 0..5 {
-            app.key(action("enter")).unwrap();
+            app.key(action("up")).unwrap();
         }
         assert!(profiles::list(&app.store).is_empty());
         let (rows, cursor) = app.frame();
@@ -3113,11 +3113,29 @@ mod tests {
         app.key(action("right")).unwrap();
         app.key(action("enter")).unwrap();
         app.key(action("enter")).unwrap(); // Auto connect remains off.
-        for _ in 0..3 {
-            app.key(action("right")).unwrap();
-        }
+        app.key(action("right")).unwrap(); // Manual.
+        let screen = app.frame().0.join("");
+        assert!(!screen.contains("Template?"));
+        assert!(!screen.contains("Username prompt?"));
+        assert!(!screen.contains("Password prompt?"));
+        app.key(action("right")).unwrap(); // Template.
+        let screen = app.frame().0.join("");
+        assert!(screen.contains("Template?"));
+        assert!(!screen.contains("Username prompt?"));
+        assert!(!screen.contains("Password prompt?"));
         app.key(action("enter")).unwrap();
-        for value in ["connect $username", "Name please", "Secret"] {
+        app.key(Key::Paste("connect $username".into())).unwrap();
+        app.key(action("up")).unwrap();
+        app.key(action("right")).unwrap(); // Prompts.
+        let screen = app.frame().0.join("");
+        assert!(!screen.contains("Template?"));
+        assert!(screen.contains("Username prompt?"));
+        assert!(screen.contains("Password prompt?"));
+        app.key(action("left")).unwrap(); // Return to the template draft.
+        assert!(app.frame().0.join("").contains("connect $username"));
+        app.key(action("right")).unwrap();
+        app.key(action("enter")).unwrap();
+        for value in ["Name please", "Secret"] {
             app.key(Key::Paste(value.into())).unwrap();
             app.key(action("enter")).unwrap();
         }
@@ -3133,7 +3151,7 @@ mod tests {
         let world = app.store.load_worlds().unwrap().remove(0);
         assert_eq!(world.security, Security::Tls);
         assert_eq!(world.login_mode, mushr::config::LoginMode::Prompts);
-        assert_eq!(world.connect_template.as_deref(), Some("connect $username"));
+        assert_eq!(world.connect_template.as_deref(), None);
         assert_eq!(world.username_prompt, "Name please");
         assert_eq!(world.password_prompt, "Secret");
         assert_eq!(
