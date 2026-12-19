@@ -1,5 +1,7 @@
 //! Field definitions for the menu's command forms.
 
+pub(super) const SCROLLBACK_LIMIT_LABEL: &str = "Line limit (active world/character)?";
+
 type Spec = (&'static str, &'static str, bool);
 
 // A nonempty key emits a key=value argument. The final flag marks optional fields.
@@ -95,6 +97,10 @@ fn spec(cmd: &str) -> Option<(&'static str, Vec<Spec>)> {
                 keyed("Commands (on or off)?", "commands"),
                 keyed("Color (on or off)?", "ansi"),
             ],
+        ),
+        "settings scrollback <persist=on|off>" => (
+            "settings scrollback",
+            vec![keyed("Global persistence (on or off)?", "persist")],
         ),
         "settings history <limit=number> [persist=on|off]" => (
             "settings history",

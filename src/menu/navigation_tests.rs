@@ -346,6 +346,101 @@ fn settings_configuration_actions_are_under_advanced() {
 }
 
 #[test]
+fn scrollback_settings_are_available_in_settings_only() {
+    let (mut app, _rx, root) = test_app();
+    app.menu("Panes");
+    assert!(
+        !app.overlay
+            .as_ref()
+            .unwrap()
+            .items
+            .iter()
+            .any(|(label, _)| { label == "Scrollback" || label == "Scrollback settings" })
+    );
+    app.menu("Settings");
+    open_form(&mut app, "Scrollback settings");
+    // Without a connection the global persistence preference can still be edited.
+    for _ in 0..3 {
+        app.key(action("backspace")).unwrap();
+    }
+    app.key(Key::Paste("on".into())).unwrap();
+    app.key(action("tab")).unwrap();
+    app.key(action("enter")).unwrap();
+    assert!(app.store.load_settings().unwrap().persist_scrollback);
+    assert_eq!(app.overlay.as_ref().unwrap().title, "Settings");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn scrollback_settings_edit_active_limit_and_keep_pane_command_compatible() {
+    let (mut app, _rx, root) = test_app();
+    app.quick("127.0.0.1:1").unwrap();
+    app.local("pane limit 750").unwrap();
+    assert_eq!(app.current().unwrap().panes.scrollback_limit(), 750);
+    app.menu("Settings");
+    open_form(&mut app, "Scrollback settings");
+    for _ in 0..3 {
+        app.key(action("backspace")).unwrap();
+    }
+    app.key(Key::Paste("on".into())).unwrap();
+    app.key(action("tab")).unwrap();
+    for _ in 0..3 {
+        app.key(action("backspace")).unwrap();
+    }
+    app.key(Key::Paste("900".into())).unwrap();
+    app.key(action("tab")).unwrap();
+    app.key(action("enter")).unwrap();
+    assert!(app.store.load_settings().unwrap().persist_scrollback);
+    assert_eq!(app.current().unwrap().panes.scrollback_limit(), 900);
+    assert_eq!(app.overlay.as_ref().unwrap().title, "Settings");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn scrollback_limit_follows_active_profile_while_persistence_is_global() {
+    let (mut app, _rx, root) = test_app();
+    for command in [
+        "world add alpha Alpha localhost 1",
+        "world add beta Beta localhost 2",
+    ] {
+        profiles::manage(&app.store, command).unwrap();
+    }
+    let (_, profile) = profiles::list(&app.store)
+        .into_iter()
+        .find(|(_, profile)| profile.world.id == "alpha")
+        .unwrap();
+    app.open_target(
+        profile,
+        SessionTarget::World {
+            world_id: "alpha".into(),
+            character_id: None,
+        },
+        OpenMode::Restore { disconnected: true },
+    )
+    .unwrap();
+    app.local("pane limit 750").unwrap();
+    app.menu("Settings");
+    open_form(&mut app, "Scrollback settings");
+    for _ in 0..3 {
+        app.key(action("backspace")).unwrap();
+    }
+    app.key(Key::Paste("on".into())).unwrap();
+    app.key(action("tab")).unwrap();
+    for _ in 0..3 {
+        app.key(action("backspace")).unwrap();
+    }
+    app.key(Key::Paste("800".into())).unwrap();
+    app.key(action("tab")).unwrap();
+    app.key(action("enter")).unwrap();
+    assert!(app.store.load_settings().unwrap().persist_scrollback);
+    let alpha = Panes::new(&app.store, Some("alpha"), None).unwrap();
+    let beta = Panes::new(&app.store, Some("beta"), None).unwrap();
+    assert_eq!(alpha.scrollback_limit(), 800);
+    assert_eq!(beta.scrollback_limit(), 10_000);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn nested_form_returns_to_appearance_and_keeps_settings_parent() {
     let (mut app, _rx, root) = test_app();
     app.menu("Settings");
@@ -460,6 +555,7 @@ fn profile_actions_live_in_worlds_and_configuration_in_settings() {
         "Edit world",
         "Edit character",
         "History settings",
+        "Scrollback settings",
         "Delete world",
         "List characters",
         "Delete character",
@@ -474,6 +570,7 @@ fn profile_actions_live_in_worlds_and_configuration_in_settings() {
         "Keyboard shortcuts",
         "Show settings",
         "History settings",
+        "Scrollback settings",
     ] {
         assert!(items.iter().any(|(name, _)| name == label), "{label}");
     }

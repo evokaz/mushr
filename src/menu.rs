@@ -380,7 +380,13 @@ impl App {
             })
             .filter(|(label, _)| {
                 name != "Worlds"
-                    || !matches!(*label, "Edit world" | "Edit character" | "History settings")
+                    || !matches!(
+                        *label,
+                        "Edit world"
+                            | "Edit character"
+                            | "History settings"
+                            | "Scrollback settings"
+                    )
             })
             .filter(|(_, template)| name != "Settings" || template.starts_with("settings "))
             .map(|&(label, template)| (label.into(), Form(label, template)));
@@ -411,6 +417,10 @@ impl App {
                     ]);
                 }
                 for &(l, c) in panes::MENU {
+                    // Keep the command registered for /pane limit and completion.
+                    if c == "pane limit <lines>" {
+                        continue;
+                    }
                     if automation_command(c) == (name == "Automation") {
                         items.push((l.into(), Form(l, c)))
                     }
@@ -759,7 +769,9 @@ impl App {
                 let mut fields = form::Form::for_app(cmd, self);
                 if cmd.starts_with("world add ") {
                     fields.set_protocol_defaults(network::features(&self.store, "*")?);
-                } else if cmd.starts_with("settings history ") {
+                } else if cmd.starts_with("settings history ")
+                    || cmd.starts_with("settings scrollback ")
+                {
                     fields.load_settings(&self.store)?;
                 }
                 self.overlay(label, vec![]);
@@ -888,6 +900,42 @@ impl App {
         }
         Ok(())
     }
+    fn save_scrollback_settings(
+        &mut self,
+        persist: Option<String>,
+        limit: Option<usize>,
+    ) -> Result<()> {
+        // Only write changed scopes. A global edit must not create local
+        // pane metadata.
+        if limit.is_some() {
+            self.current()?;
+        }
+        if let Some(value) = &persist {
+            profiles::manage(&self.store, &format!("settings scrollback persist={value}"))?;
+        }
+        if let Some(lines) = limit {
+            self.current()?
+                .panes
+                .command(&format!("pane limit {lines}"))
+                .map_err(|error| {
+                    if persist.is_some() {
+                        format!("Persistence saved, but could not save the line limit: {error}")
+                    } else {
+                        error
+                    }
+                })?;
+        }
+        self.finish_form();
+        self.notice = match (persist, limit) {
+            (None, None) => "No changes",
+            (None, Some(_)) => "Scrollback limit updated",
+            (Some(_), None) => "Scrollback persistence updated for newly opened tabs",
+            (Some(_), Some(_)) => "Limit updated. Persistence applies to newly opened tabs.",
+        }
+        .into();
+        Ok(())
+    }
+
     fn saved_profile(&self, id: &str, character_id: Option<&str>) -> Result<Profile> {
         let world = self
             .store
@@ -2923,6 +2971,17 @@ mod tests {
         app.key(Key::Paste(" unsaved".into())).unwrap();
         app.key(action("esc")).unwrap();
         assert_eq!(app.store.load_worlds().unwrap(), [expected]);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn scrollback_settings_edit_global_values() {
+        let (mut app, _rx, root) = test_app();
+        submit(&mut app, "/settings scrollback persist=on").unwrap();
+        assert!(app.store.load_settings().unwrap().persist_scrollback);
+        submit(&mut app, "/settings scrollback").unwrap();
+        assert!(app.frame().0.join("").contains("on"));
+        app.key(action("esc")).unwrap();
         std::fs::remove_dir_all(root).unwrap();
     }
 

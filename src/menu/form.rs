@@ -157,6 +157,14 @@ impl Form {
 
     pub(super) fn for_app(template: &'static str, app: &App) -> Self {
         let mut form = Self::new(template);
+        if template.starts_with("settings scrollback ")
+            && let Some(session) = app.sessions.get(app.active)
+        {
+            let mut limit = InputBuffer::new();
+            limit.set_text(&session.panes.scrollback_limit().to_string());
+            form.fields.push((fields::SCROLLBACK_LIMIT_LABEL, limit));
+            return form;
+        }
         if template.starts_with("pane origin ")
             && let Some(session) = app.sessions.get(app.active)
         {
@@ -197,7 +205,9 @@ impl Form {
         panes: Option<&Panes>,
         controls: &Controls,
     ) -> Result<()> {
-        if self.template.starts_with("settings history ") {
+        if self.template.starts_with("settings history ")
+            || self.template.starts_with("settings scrollback ")
+        {
             if self.settings.is_none() {
                 self.load_settings(store)?;
             }
@@ -805,6 +815,10 @@ impl App {
             if values[9..11] == [protocol_flag(gmcp), protocol_flag(mccp2)] {
                 values[9..11].fill("");
             }
+        }
+        if template.starts_with("settings scrollback ") {
+            let (persist, limit) = form.scrollback_changes(&values)?;
+            return self.save_scrollback_settings(persist, limit);
         }
         let command = if let Some(original) = &form.macro_original {
             if values.len() != 2 || values[0].trim().is_empty() || values[1].trim().is_empty() {

@@ -96,6 +96,27 @@ pub struct RouteResult {
     pub highlights: Vec<HighlightRange>,
 }
 
+/// Persisted output after trigger processing. Restoring it never evaluates triggers.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct ScrollbackSnapshot {
+    pub main: Vec<StyledLine>,
+    pub spawns: BTreeMap<String, Vec<StyledLine>>,
+}
+
+const SCROLLBACK_BYTE_BUDGET: usize = 16 * 1024 * 1024;
+
+fn line_weight(line: &StyledLine) -> usize {
+    line.raw
+        .len()
+        .saturating_add(line.plain.len())
+        .saturating_add(std::mem::size_of::<StyledLine>())
+        .saturating_add(
+            line.highlights
+                .len()
+                .saturating_mul(std::mem::size_of::<HighlightRange>()),
+        )
+}
+
 /// Maintains independent bounded scrollbacks for the main output and each
 /// named spawn. Triggers are evaluated before the line is copied into panes.
 #[derive(Debug)]
@@ -137,6 +158,41 @@ impl OutputRouter {
     }
     pub fn capacity(&self) -> usize {
         self.capacity
+    }
+
+    /// Capture all retained lines, including lines above the current viewport.
+    pub fn snapshot(&self) -> ScrollbackSnapshot {
+        ScrollbackSnapshot {
+            main: self.main.visible_at(usize::MAX, 0).cloned().collect(),
+            spawns: self
+                .spawns
+                .iter()
+                .map(|(name, buffer)| {
+                    (
+                        name.clone(),
+                        buffer.visible_at(usize::MAX, 0).cloned().collect(),
+                    )
+                })
+                .collect(),
+        }
+    }
+
+    /// Replace the current buffers using the configured limits and live viewport.
+    pub fn restore(&mut self, snapshot: ScrollbackSnapshot) {
+        fn restore_buffer(lines: Vec<StyledLine>, capacity: usize) -> Scrollback<StyledLine> {
+            let mut buffer = Scrollback::new(capacity);
+            for line in lines {
+                let weight = line_weight(&line);
+                buffer.push_weighted(line, weight, SCROLLBACK_BYTE_BUDGET);
+            }
+            buffer
+        }
+        self.main = restore_buffer(snapshot.main, self.capacity);
+        self.spawns = snapshot
+            .spawns
+            .into_iter()
+            .map(|(name, lines)| (name, restore_buffer(lines, self.capacity)))
+            .collect();
     }
 
     pub fn ensure_spawn(&mut self, name: impl Into<String>) -> &mut Scrollback<StyledLine> {
@@ -208,17 +264,17 @@ impl OutputRouter {
             line.alignment = value;
         }
         result.highlights = line.highlights.clone();
-        let weight = line.raw.len()
-            + line.plain.len()
-            + std::mem::size_of::<StyledLine>()
-            + line.highlights.len() * std::mem::size_of::<HighlightRange>();
+        let weight = line_weight(&line);
         if result.main_visible {
             self.main
-                .push_weighted(line.clone(), weight, 16 * 1024 * 1024);
+                .push_weighted(line.clone(), weight, SCROLLBACK_BYTE_BUDGET);
         }
         for name in destinations {
-            self.ensure_spawn(name.clone())
-                .push_weighted(line.clone(), weight, 16 * 1024 * 1024);
+            self.ensure_spawn(name.clone()).push_weighted(
+                line.clone(),
+                weight,
+                SCROLLBACK_BYTE_BUDGET,
+            );
             result.spawns.push(name);
         }
         result
@@ -242,6 +298,47 @@ fn unix_seconds() -> u64 {
 mod tests {
     use super::*;
     use crate::automation::{TriggerAction, TriggerRule};
+
+    #[test]
+    fn snapshot_restores_styled_lines_without_replaying_triggers() {
+        let mut source = OutputRouter::new(4);
+        source
+            .trigger_set_mut()
+            .add(TriggerRule::literal(
+                "copy",
+                "page",
+                vec![
+                    TriggerAction::CopyTo("pages".into()),
+                    TriggerAction::Highlight {
+                        foreground: Some("red".into()),
+                        background: None,
+                    },
+                ],
+            ))
+            .unwrap();
+        source.route_ansi("first");
+        source.route_ansi("\x1b[31mpage\x1b[0m");
+        source.route_ansi("last");
+        source.main_mut().scroll_up(1);
+        let snapshot: ScrollbackSnapshot =
+            serde_json::from_slice(&serde_json::to_vec(&source.snapshot()).unwrap()).unwrap();
+        let mut target = OutputRouter::new(2);
+        target
+            .trigger_set_mut()
+            .add(TriggerRule::literal(
+                "hide",
+                "page",
+                vec![TriggerAction::Hide],
+            ))
+            .unwrap();
+        target.restore(snapshot);
+        assert_eq!(target.main().offset(), 0);
+        let lines: Vec<_> = target.main().visible(10).collect();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0].raw, "\x1b[31mpage\x1b[0m");
+        assert_eq!(lines[0].highlights[0].foreground.as_deref(), Some("red"));
+        assert_eq!(target.spawn("pages").unwrap().visible(10).count(), 1);
+    }
 
     #[test]
     fn highlight_uses_regex_match_offset_in_plain_utf8() {

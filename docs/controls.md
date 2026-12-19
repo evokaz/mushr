@@ -44,7 +44,7 @@ Open **F2 → Settings → Advanced**. Before importing or resetting, close othe
 - **Import configuration backup** loads a file from this or another device. Enter its exact path, even for an older file without an extension, and confirm to replace the current configuration. Only import backups you trust, since they can include automatic login commands and triggers. Check any custom log paths on the new device.
 - **Reset to factory settings** permanently deletes all the configuration listed above and restores the defaults after confirmation.
 
-Import and reset both close all connections and clear remembered tabs and command history. Backups exclude remembered tabs, command history and transcript logs. Existing transcript logs remain on disk.
+Import and reset both close all connections and clear remembered tabs, command history and saved scrollback. Backups exclude remembered tabs, command history, saved scrollback and transcript logs. Existing transcript logs remain on disk.
 
 ## Slash commands
 
@@ -73,9 +73,9 @@ Use `/recent` to search up to 100 local commands shared across tabs until you qu
 
 F5 or `/pane history` splits the focused pane into scrollback and live output. Use `/scroll live` to return to the newest output.
 
-Each pane keeps 10,000 lines of output in scrollback by default.
+Each pane keeps 10,000 lines of output in scrollback by default. In an open tab, use **F2 → Settings → Scrollback settings** or `/pane limit <lines>` to change the line limit for its pane settings. To recover output after a crash, enable persistence in the same settings form or run `/settings scrollback persist=on`. Persistence is global, defaults to off, and takes effect when you open a tab. See [scrollback recovery](profiles.md#scrollback-recovery) for storage details.
 
-Under **F2 → Settings → History settings**, **Command history limit** controls how many commands each connection remembers for recall. The default is 10,000 commands. History stays in memory unless you enable persistence. For example, `/settings history limit=1000 persist=on` saves up to 1,000 commands between sessions.
+Under **F2 → Settings → History settings**, **Command history limit** controls how many commands each connection remembers for recall. The default is 1,000 commands. History stays in memory unless you enable persistence. For example, `/settings history limit=1000 persist=on` saves up to 1,000 commands between sessions.
 
 Main output wraps at word boundaries at 80 columns by default, or sooner in narrower panes. Use `/output width 100` or F2 → Settings → Appearance → Output width to change the maximum across connections. Long words split as needed. This only changes how text is displayed.
 

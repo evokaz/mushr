@@ -14,6 +14,8 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use std::{cell::Cell as MutCell, collections::BTreeMap, collections::BTreeSet, fs, path::PathBuf};
+#[path = "recovery.rs"]
+mod recovery;
 #[path = "selection.rs"]
 mod selection;
 #[path = "pane_view.rs"]
@@ -77,6 +79,8 @@ pub struct Panes {
     registry: AutomationRegistry,
     aliases: AliasTable,
     router: OutputRouter,
+    recovery: Option<recovery::Recovery>,
+    output_changed: bool,
     layout: Layout,
     active: String,
     input: InputBuffer,
@@ -127,6 +131,8 @@ impl Panes {
             aliases: effective.alias_table(),
             registry,
             router,
+            recovery: None,
+            output_changed: false,
             layout,
             active,
             input: InputBuffer::with_history_capacity(history_limit),
@@ -166,6 +172,7 @@ impl Panes {
         &self.router
     }
     pub fn router_mut(&mut self) -> &mut OutputRouter {
+        self.output_changed = true;
         &mut self.router
     }
     pub fn input(&self) -> &InputBuffer {
@@ -388,7 +395,7 @@ impl Panes {
     /// Route once and render the same highlight ranges for the transcript.
     pub fn line_with_log(&mut self, cells: Vec<Cell>) -> ((bool, bool), String) {
         let raw = cells_to_raw(&cells);
-        let result = self.router.route_ansi(&raw);
+        let result = self.router_mut().route_ansi(&raw);
         for spawn in &result.spawns {
             self.ensure_pane(spawn);
         }
@@ -435,7 +442,7 @@ impl Panes {
                 .any(|action| matches!(action, TriggerAction::MoveTo(_) | TriggerAction::CopyTo(_)))
         });
         if routed {
-            let result = self.router.route_ansi(&text);
+            let result = self.router_mut().route_ansi(&text);
             for spawn in &result.spawns {
                 self.ensure_pane(spawn);
             }
@@ -666,7 +673,7 @@ impl Panes {
             Some("reset")=>{
 self.reset_state();Ok("Layout reset".into())},
             Some("limit") if parts.len()==3=>{
-self.scrollback_limit=parts[2].parse::<usize>().ok().filter(|n|*n>0).ok_or("Enter positive line limit")?;self.router.set_capacity(self.scrollback_limit);Ok("Scrollback limit updated".into())},
+self.scrollback_limit=parts[2].parse::<usize>().ok().filter(|n|*n>0).ok_or("Enter positive line limit")?;self.output_changed=true;self.router.set_capacity(self.scrollback_limit);Ok("Scrollback limit updated".into())},
             Some("origin") if parts.len() == 4 => {
                 let pane = &parts[2];
                 if !self.layout.contains(pane) {
@@ -712,7 +719,7 @@ Ok("Swapped".into())},
             }
             Some("remove") if parts.len() == 3 => {
  if parts[2]=="main"||self.registry.effective(self.world.as_deref(),self.character.as_deref()).triggers.iter().flat_map(|t|&t.actions).any(|a|matches!(a,TriggerAction::CopyTo(s)|TriggerAction::MoveTo(s) if s==&parts[2])){return Err("Cannot delete main or a pane referenced by a trigger".into())}
-            self.origins.remove(&parts[2]);self.router.remove_spawn(&parts[2]);self.hidden.remove(&parts[2]);self.history_views.remove(&parts[2]);self.titles.remove(&parts[2]);self.layout.remove(&parts[2]).map_err(|e| e.to_string())?;
+            self.origins.remove(&parts[2]);self.router_mut().remove_spawn(&parts[2]);self.hidden.remove(&parts[2]);self.history_views.remove(&parts[2]);self.titles.remove(&parts[2]);self.layout.remove(&parts[2]).map_err(|e| e.to_string())?;
 self.next();
  Ok(parts[2].clone()) }
             Some("hide") if parts.len() == 3 => {
@@ -1640,6 +1647,60 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
         let store = ConfigStore::new(ConfigPaths::new(&root));
         (Panes::new(&store, None, None).unwrap(), root)
+    }
+
+    #[test]
+    fn scrollback_is_opt_in_and_checkpointed_before_close() {
+        use crate::config::SessionTarget;
+        let (mut original, root) = panes();
+        let store = original.store.clone();
+        let target = SessionTarget::World {
+            world_id: "alpha".into(),
+            character_id: None,
+        };
+        original.open_scrollback(&target).unwrap();
+        original.line(cells("private"));
+        original.flush_scrollback().unwrap();
+        assert!(!store.paths.history_directory().exists());
+        drop(original);
+
+        let mut settings = store.load_settings().unwrap();
+        settings.persist_scrollback = true;
+        store.save_settings(&settings).unwrap();
+        let reopen = |target: &SessionTarget| {
+            let mut session = Panes::new(&store, Some("alpha"), None).unwrap();
+            session.open_scrollback(target).unwrap();
+            session
+        };
+        let mut live = reopen(&target);
+        live.line(cells("first"));
+        live.tick_scrollback(std::time::Instant::now()).unwrap();
+        live.recovery.as_mut().unwrap().finish().unwrap();
+        live.line(cells("second"));
+        assert_eq!(reopen(&target).router.main().len(), 1);
+        assert_eq!(
+            reopen(&SessionTarget::World {
+                world_id: "alpha".into(),
+                character_id: Some("hero".into())
+            })
+            .router
+            .main()
+            .len(),
+            0
+        );
+        drop(live);
+        assert_eq!(reopen(&target).router.main().len(), 2);
+        settings.persist_scrollback = false;
+        store.save_settings(&settings).unwrap();
+        assert_eq!(reopen(&target).router.main().len(), 0);
+        store.factory_reset().unwrap();
+        assert_eq!(
+            fs::read_dir(store.paths.history_directory())
+                .unwrap()
+                .count(),
+            0
+        );
+        fs::remove_dir_all(root).unwrap();
     }
 
     fn cells(text: &str) -> Vec<Cell> {

@@ -137,5 +137,15 @@ settings history limit=500 persist=on
 ```
 
 Open **Settings → History settings** to edit these values. History settings apply globally. Each connection keeps its own history of up to
-10,000 commands by default. You can change the limit to any positive integer.
+1,000 commands by default. You can change the limit to any positive integer.
 Persistence is off by default. Persistent history saves on session close.
+
+## Scrollback recovery
+
+Open **F2 → Settings → Scrollback settings** to edit persistence and the line limit. The limit applies to the active world or character's pane settings. The limit field is available when a tab is open. You can also use `/pane limit <lines>` in a tab. Each pane keeps up to 10,000 lines by default.
+
+Use `/settings scrollback persist=on` to save main and named pane output between sessions. Persistence applies globally, is off by default, and takes effect for newly opened tabs. Command history and transcript logging have separate settings.
+
+Mushr saves changed output about every five seconds and again when the tab closes. A crash can lose output since the last completed save. Reopening the same world and character restores the saved lines without running triggers again. Quick connections are grouped by host, port and TLS setting. Tabs with the same target share a file, so the last save wins.
+
+Saved output can contain private conversations. Files are stored unencrypted under `history/scrollback-*.history` in the configuration directory. Running `/settings scrollback persist=off` disables recovery for newly opened tabs and leaves earlier files in place. Configuration backups exclude scrollback. Importing a backup or resetting to factory settings clears it.

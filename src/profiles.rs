@@ -47,6 +47,10 @@ pub const MENU: &[(&str, &str)] = &[
         "History settings",
         "settings history <limit=number> [persist=on|off]",
     ),
+    (
+        "Scrollback settings",
+        "settings scrollback <persist=on|off>",
+    ),
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -598,8 +602,8 @@ fn show_settings(store: &ConfigStore, args: &[String]) -> Result<String, String>
     let history = defaults.history;
     if id == "*" {
         return Ok(format!(
-            "*\nhistory_limit={} history_persist={}",
-            history.limit, history.persist
+            "*\nhistory_limit={} history_persist={} scrollback_persist={}",
+            history.limit, history.persist, defaults.persist_scrollback
         ));
     }
     let (name, ch) = id
@@ -618,7 +622,7 @@ fn show_settings(store: &ConfigStore, args: &[String]) -> Result<String, String>
         &world.logging
     };
     Ok(format!(
-        "{id}\nlogging={} timestamps={} commands={} ansi={} rotation={:?}\ndirectory={} filename={}\nhistory_limit={} history_persist={}",
+        "{id}\nlogging={} timestamps={} commands={} ansi={} rotation={:?}\ndirectory={} filename={}\nhistory_limit={} history_persist={} scrollback_persist={}",
         logging.enabled,
         logging.timestamps,
         logging.include_commands,
@@ -627,13 +631,26 @@ fn show_settings(store: &ConfigStore, args: &[String]) -> Result<String, String>
         logging.directory.as_deref().unwrap_or("logs"),
         logging.filename.as_deref().unwrap_or("{world}-{character}"),
         history.limit,
-        history.persist
+        history.persist,
+        defaults.persist_scrollback
     ))
 }
 
 fn manage_settings(store: &ConfigStore, args: &[String]) -> Result<String, String> {
     match args.first().map(String::as_str) {
         Some("show") => show_settings(store, args),
+        Some("scrollback") => {
+            if args.len() != 2 {
+                return Err("usage: settings scrollback persist=on|off".into());
+            }
+            let value = args[1]
+                .strip_prefix("persist=")
+                .ok_or("usage: settings scrollback persist=on|off")?;
+            let mut global = store.load_settings().map_err(|e| e.to_string())?;
+            global.persist_scrollback = parse_bool(value)?;
+            store.save_settings(&global).map_err(|e| e.to_string())?;
+            Ok("Saved global scrollback settings. Applies on connection.".into())
+        }
         Some("history") => {
             let mut global = store.load_settings().map_err(|e| e.to_string())?;
             if args.len() == 1 {
@@ -655,7 +672,7 @@ fn manage_settings(store: &ConfigStore, args: &[String]) -> Result<String, Strin
             store.save_settings(&global).map_err(|e| e.to_string())?;
             Ok("Saved global history settings. Applies on connection.".into())
         }
-        _ => Err("usage: settings show|history ...".into()),
+        _ => Err("usage: settings show|history|scrollback ...".into()),
     }
 }
 

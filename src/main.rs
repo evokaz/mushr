@@ -163,7 +163,7 @@ impl Session {
         }
     }
     fn gmcp(&mut self, name: &str, data: &str) {
-        let flags = self.panes.gmcp(name, data);
+        let flags = self.panes.gmcp(name, &self.redact(data));
         self.notify(flags);
         if let Ok(v) = serde_json::from_str::<serde_json::Value>(data) {
             if name.eq_ignore_ascii_case("Room.Info") {
@@ -245,6 +245,9 @@ impl App {
     }
 
     fn import_backup(&mut self, path: &str) -> Result<()> {
+        for session in &mut self.sessions {
+            let _ = session.panes.flush_scrollback();
+        }
         self.store
             .import_backup(&backup_path(path)?)
             .map_err(|e| e.to_string())?;
@@ -254,6 +257,9 @@ impl App {
     }
 
     fn factory_reset(&mut self) -> Result<()> {
+        for session in &mut self.sessions {
+            let _ = session.panes.flush_scrollback();
+        }
         self.store.factory_reset().map_err(|e| e.to_string())?;
         self.reload_configuration()?;
         self.notice = "Factory settings restored".into();
@@ -265,6 +271,7 @@ impl App {
         for mut session in self.sessions.drain(..) {
             let _ = session.tx.try_send(Command::Close);
             session.player.discard_history();
+            session.panes.discard_scrollback();
         }
         self.active = 0;
         self.offline = InputBuffer::new();
@@ -492,11 +499,14 @@ impl App {
         } else {
             Player::offline(&self.store, &p)?
         };
-        let panes = Panes::new(
+        let mut panes = Panes::new(
             &self.store,
             Some(&w.id),
             p.character.as_ref().map(|c| c.id.as_str()),
         )?;
+        if let Err(e) = panes.open_scrollback(&target) {
+            self.notice = format!("Could not restore scrollback: {e}");
+        }
         let mut editor = InputBuffer::with_history_capacity(player.history_limit());
         for entry in player.history() {
             editor.history_mut().push(entry)
@@ -661,6 +671,10 @@ fn main() -> io::Result<()> {
             app.resize_sessions();
         }
         for s in &mut app.sessions {
+            if let Err(e) = s.panes.tick_scrollback(Instant::now()) {
+                s.info = format!("Could not save scrollback: {e}");
+                dirty = true;
+            }
             if let Err(message) = s.tick_idle(Instant::now()) {
                 s.info = message;
                 dirty = true;

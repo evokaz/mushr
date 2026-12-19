@@ -464,7 +464,7 @@ impl App {
                     self.choose(Choice::Form(label, template))?;
                 }
             }
-            "settings history" => {
+            "settings history" | "settings scrollback" => {
                 if args.is_empty() {
                     self.choose(Choice::Form(label, template))?;
                 } else {

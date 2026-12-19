@@ -151,6 +151,9 @@ Under F2 → Settings → Appearance, set Input width and Output width in column
 or Input height in rows. The output width limits wrapping in the main pane.
 The input width limits the editor width. Widths range from 2 to 65,535 columns
 and are constrained by available space. Drag the input divider to adjust its
-height. Timestamps use UTC. Reducing the scrollback limit discards the oldest
+height. Timestamps use UTC. In an open tab, use **Settings → Scrollback settings**
+or `/pane limit <lines>` to change the line limit for the active pane settings.
+The same settings form controls global [scrollback recovery](profiles.md#scrollback-recovery).
+Reducing the scrollback limit discards the oldest
 lines immediately. Automation lives in `automation.json`, with layouts and
 view settings under `layouts/`.

@@ -107,7 +107,7 @@ pub struct HistoryConfig {
 }
 
 fn default_history_limit() -> usize {
-    10_000
+    1_000
 }
 
 impl Default for HistoryConfig {
@@ -197,6 +197,8 @@ pub struct GlobalSettings {
     pub logging: LoggingConfig,
     #[serde(default)]
     pub history: HistoryConfig,
+    #[serde(default)]
+    pub persist_scrollback: bool,
 }
 
 fn is_default_logging(logging: &LoggingConfig) -> bool {
@@ -637,7 +639,7 @@ mod tests {
     #[test]
     fn history_defaults_and_customization() {
         let defaults: GlobalSettings = serde_json::from_str("{}").unwrap();
-        assert_eq!(defaults.history.limit, 10_000);
+        assert_eq!(defaults.history.limit, 1_000);
         assert!(!defaults.history.persist);
         let custom: GlobalSettings =
             serde_json::from_str(r#"{"history":{"limit":123,"persist":true}}"#).unwrap();
