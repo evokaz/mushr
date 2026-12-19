@@ -76,6 +76,8 @@ In normal input, only a slash in the first position starts a local command. Unkn
 
 Use `/recent` to search up to 100 local commands shared across tabs until you quit. Local commands stay out of world history and outgoing transcripts. Use `/history` or F4 to search the active connection's input history. Type to filter, use Up and Down to select, and press Enter to recall a command for editing. The search appears in the lower half of the main pane when space permits. On short terminals it uses the output area. Press F4 again to dismiss the search.
 
+In the input editor, Up recalls the previous command when the cursor is on the first displayed row. Down recalls the next command when the cursor is on the last displayed row. On other rows, the arrows move the cursor within the input. When you recall history from an unfinished draft, press Down past the newest command to restore the draft.
+
 F5 or `/pane history` splits the focused pane into scrollback and live output. Use `/scroll live` to return to the newest output.
 
 Each pane keeps 10,000 lines of output in scrollback by default. In an open tab, use **F2 → Settings → Scrollback settings** or `/pane limit <lines>` to change the line limit for its pane settings. To recover output after a crash, enable persistence in the same settings form or run `/settings scrollback persist=on`. Persistence is global, defaults to off, and takes effect when you open a tab. See [scrollback recovery](profiles.md#scrollback-recovery) for storage details.

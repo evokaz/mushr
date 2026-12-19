@@ -1288,6 +1288,18 @@ impl App {
                     -d
                 })
             }
+            "up" | "down" => {
+                let width = self.size.0.min(self.input_width) as usize;
+                let multiline = self.input_rows() > 1;
+                let hidden = self
+                    .sessions
+                    .get(self.active)
+                    .is_some_and(Session::sensitive);
+                let editor = self.editor();
+                if !multiline || !move_input_row(editor, hidden, width, a == "up") {
+                    edit(editor, Key::Action(a.into()));
+                }
+            }
             "enter" => self.submit_line()?,
             "Green" | "Cyan" | "Magenta" | "Blue" | "Toggle status" => {
                 match a {
@@ -2555,6 +2567,52 @@ impl App {
     }
 }
 
+// Use the full layout so scrolling the viewport never triggers history.
+fn move_input_row(editor: &mut InputBuffer, hidden: bool, width: usize, up: bool) -> bool {
+    let prefix = input_prefix(if hidden { "Hidden › " } else { "› " }, width);
+    let mask = hidden || slash::password(editor.text());
+    let (lines, col, row) = input_rows(editor, prefix, mask, width, usize::MAX);
+    let Some(target) = row
+        .checked_add_signed(if up { -1 } else { 1 })
+        .filter(|&i| i < lines.len())
+    else {
+        return false;
+    };
+    let mut index = 0;
+    for (i, line) in lines.iter().enumerate() {
+        let (text, mut x) = if i == 0 {
+            (&line[prefix.len()..], prefix.width())
+        } else {
+            (line.as_str(), 0)
+        };
+        if i == target {
+            // The boundary after a wrapped row belongs to the next row.
+            let mut cells = text.graphemes(true).peekable();
+            while let Some(cell) = cells.next() {
+                x += cell.width();
+                if x > col || (cells.peek().is_none() && i + 1 < lines.len()) {
+                    break;
+                }
+                index += 1;
+            }
+            editor.set_cursor_grapheme(index);
+            return true;
+        }
+        index += text.graphemes(true).count();
+    }
+    false
+}
+
+fn input_prefix(prefix: &str, w: usize) -> &str {
+    if prefix.width() < w {
+        prefix
+    } else if w > 2 {
+        "› "
+    } else {
+        ""
+    }
+}
+
 /// Wrap input by terminal columns and keep the cursor within the visible rows.
 fn input_rows(
     editor: &InputBuffer,
@@ -2564,13 +2622,7 @@ fn input_rows(
     height: usize,
 ) -> (Vec<String>, usize, usize) {
     // Leave space for the cursor even when the hidden-input label is too wide.
-    let prefix = if prefix.width() < w {
-        prefix
-    } else if w > 2 {
-        "› "
-    } else {
-        ""
-    };
+    let prefix = input_prefix(prefix, w);
     if height <= 1 {
         let (line, col) = input_row(editor, prefix, mask, w);
         return (vec![line], col, 0);
@@ -3142,6 +3194,27 @@ mod tests {
         assert_eq!(app.input_rows(), 3);
         assert_eq!(app.output_size(), (12, 1));
         assert_eq!(app.frame().0.len(), 6);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn wrapped_arrows_restore_draft_and_cursor() {
+        let (mut app, _rx, root) = test_app();
+        app.size = (12, 8);
+        app.input_height = 2;
+        app.offline.set_text("previous");
+        app.offline.submit();
+        app.offline.set_text("abcdefghij界abc");
+        app.key(Key::Shortcut("up".into())).unwrap();
+        assert_eq!(app.offline.cursor_byte(), 3);
+        app.key(Key::Shortcut("up".into())).unwrap();
+        assert_eq!(app.offline.text(), "previous");
+        app.key(Key::Shortcut("left".into())).unwrap();
+        app.key(Key::Shortcut("down".into())).unwrap();
+        assert_eq!(app.offline.text(), "abcdefghij界abc");
+        assert_eq!(app.offline.cursor_byte(), 3);
+        app.key(Key::Shortcut("down".into())).unwrap();
+        assert_eq!(app.offline.cursor_byte(), app.offline.text().len());
         std::fs::remove_dir_all(root).unwrap();
     }
 

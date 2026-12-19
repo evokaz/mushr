@@ -85,7 +85,7 @@ pub struct InputBuffer {
     /// Index of the entry currently displayed while browsing history.
     history_index: Option<usize>,
     /// Unsubmitted input saved when history browsing starts.
-    draft: Option<String>,
+    draft: Option<(String, usize)>,
     last_escape: Option<Instant>,
 }
 
@@ -163,7 +163,6 @@ impl InputBuffer {
     }
 
     pub fn left(&mut self) -> bool {
-        self.cancel_history_browse();
         let Some(previous) = self.text[..self.cursor]
             .grapheme_indices(true)
             .next_back()
@@ -176,7 +175,6 @@ impl InputBuffer {
     }
 
     pub fn right(&mut self) -> bool {
-        self.cancel_history_browse();
         let Some((_, grapheme)) = self.text[self.cursor..].grapheme_indices(true).next() else {
             return false;
         };
@@ -185,14 +183,12 @@ impl InputBuffer {
     }
 
     pub fn home(&mut self) -> bool {
-        self.cancel_history_browse();
         let changed = self.cursor != 0;
         self.cursor = 0;
         changed
     }
 
     pub fn end(&mut self) -> bool {
-        self.cancel_history_browse();
         let changed = self.cursor != self.text.len();
         self.cursor = self.text.len();
         changed
@@ -224,7 +220,6 @@ impl InputBuffer {
 
     /// Move to the beginning of the previous whitespace-delimited word.
     pub fn word_left(&mut self) -> bool {
-        self.cancel_history_browse();
         let before = self.text[..self.cursor].to_owned();
         let mut index = self.cursor;
         for (start, grapheme) in before.grapheme_indices(true).rev() {
@@ -241,7 +236,6 @@ impl InputBuffer {
 
     /// Move to the end of the next whitespace-delimited word.
     pub fn word_right(&mut self) -> bool {
-        self.cancel_history_browse();
         let mut index = self.cursor;
         let mut seen_word = false;
         for (start, grapheme) in self.text[self.cursor..].grapheme_indices(true) {
@@ -298,7 +292,7 @@ impl InputBuffer {
             return false;
         }
         if self.history_index.is_none() {
-            self.draft = Some(self.text.clone());
+            self.draft = Some((self.text.clone(), self.cursor));
             self.history_index = Some(self.history.len() - 1);
         } else if let Some(index) = self.history_index {
             self.history_index = Some(index.saturating_sub(1));
@@ -317,8 +311,7 @@ impl InputBuffer {
             self.load_history_entry();
         } else {
             self.history_index = None;
-            self.text = self.draft.take().unwrap_or_default();
-            self.cursor = self.text.len();
+            (self.text, self.cursor) = self.draft.take().unwrap_or_default();
         }
         true
     }
