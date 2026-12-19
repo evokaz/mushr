@@ -15,7 +15,9 @@ const KINDS: &[(&str, &str)] = &[
     ("Hide", "Hide the line from the main output"),
     ("Align text", "Align the triggered line in its pane"),
     ("Border", "Draw a border around the triggered block"),
+    ("Padding", "Set space around the triggered text"),
 ];
+const SIDES: [&str; 4] = ["Top", "Right", "Bottom", "Left"];
 const COLORS: &[&str] = &[
     "default",
     "black",
@@ -45,10 +47,23 @@ pub(super) struct TriggerPicker {
 }
 enum Step {
     Actions,
-    Pane { moving: bool, input: InputBuffer },
+    Pane {
+        moving: bool,
+        input: InputBuffer,
+    },
     Foreground,
-    Background { foreground: String },
+    Background {
+        foreground: String,
+    },
     Alignment,
+    Padding {
+        values: [u16; 4],
+    },
+    PaddingValue {
+        values: [u16; 4],
+        side: usize,
+        input: InputBuffer,
+    },
 }
 impl TriggerPicker {
     pub(super) fn new(source: &str) -> Result<Self> {
@@ -74,6 +89,8 @@ impl TriggerPicker {
             Step::Pane { .. } => 1,
             Step::Foreground | Step::Background { .. } => COLORS.len(),
             Step::Alignment => 3,
+            Step::Padding { .. } => 5,
+            Step::PaddingValue { .. } => 1,
         }
     }
     fn reset(&mut self, step: Step) {
@@ -108,17 +125,23 @@ impl TriggerPicker {
                 if matches!(self.step, Step::Actions) {
                     return Some(false);
                 }
-                self.reset(Step::Actions);
+                if let Step::PaddingValue { values, side, .. } = &self.step {
+                    let (values, side) = (*values, *side);
+                    self.reset(Step::Padding { values });
+                    self.selected = side;
+                } else {
+                    self.reset(Step::Actions);
+                }
             }
             Key::Action(a)
                 if matches!(a.as_str(), "up" | "left")
-                    && !matches!(self.step, Step::Pane { .. }) =>
+                    && !matches!(self.step, Step::Pane { .. } | Step::PaddingValue { .. }) =>
             {
                 self.selected = (self.selected + self.count() - 1) % self.count();
             }
             Key::Action(a)
                 if matches!(a.as_str(), "down" | "right" | "tab")
-                    && !matches!(self.step, Step::Pane { .. }) =>
+                    && !matches!(self.step, Step::Pane { .. } | Step::PaddingValue { .. }) =>
             {
                 self.selected = (self.selected + 1) % self.count();
             }
@@ -149,6 +172,21 @@ impl TriggerPicker {
                             }),
                             2 => self.reset(Step::Foreground),
                             6 => self.reset(Step::Alignment),
+                            8 => {
+                                let values = self
+                                    .entries
+                                    .iter()
+                                    .find_map(|entry| {
+                                        let raw = entry
+                                            .strip_prefix("padding:")
+                                            .or_else(|| entry.strip_prefix("padding="))?;
+                                        let p =
+                                            raw.parse::<mushr::automation::TextPadding>().ok()?;
+                                        Some([p.top, p.right, p.bottom, p.left])
+                                    })
+                                    .unwrap_or([0; 4]);
+                                self.reset(Step::Padding { values });
+                            }
                             3 | 4 | 5 | 7 => {
                                 let token = match kind {
                                     3 => "bell",
@@ -205,13 +243,51 @@ impl TriggerPicker {
                         self.reset(Step::Actions);
                         return None;
                     }
+                    Step::Padding { values } => {
+                        let values = *values;
+                        if self.selected == 4 {
+                            self.entries.retain(|entry| {
+                                !entry.starts_with("padding:") && !entry.starts_with("padding=")
+                            });
+                            self.entries.push(format!(
+                                "padding:{},{},{},{}",
+                                values[0], values[1], values[2], values[3]
+                            ));
+                            self.reset(Step::Actions);
+                        } else {
+                            let side = self.selected;
+                            let mut input = InputBuffer::new();
+                            input.set_text(&values[side].to_string());
+                            self.reset(Step::PaddingValue {
+                                values,
+                                side,
+                                input,
+                            });
+                        }
+                        return None;
+                    }
+                    Step::PaddingValue {
+                        values,
+                        side,
+                        input,
+                    } => {
+                        let Ok(value) = input.text().trim().parse::<u16>() else {
+                            return None;
+                        };
+                        let (mut values, side) = (*values, *side);
+                        values[side] = value;
+                        self.reset(Step::Padding { values });
+                        self.selected = side;
+                        return None;
+                    }
                 }
                 if matches!(self.step, Step::Actions) {
                     self.selected = self.entries.len();
                 }
             }
             other => {
-                if let Step::Pane { input, .. } = &mut self.step {
+                if let Step::Pane { input, .. } | Step::PaddingValue { input, .. } = &mut self.step
+                {
                     edit(input, other);
                 }
             }
@@ -259,6 +335,8 @@ impl TriggerPicker {
                 format!(" Text color is {foreground}. Choose a background or keep default.")
             }
             Step::Alignment => " Position the entire message within the pane".into(),
+            Step::Padding { .. } => " Choose a side to edit or apply the padding".into(),
+            Step::PaddingValue { .. } => " Enter a whole number from 0 to 65535".into(),
         }
     }
     pub(super) fn draw(
@@ -272,6 +350,7 @@ impl TriggerPicker {
             match self.step {
                 Step::Actions => " ↑ ↓ Select   Enter Add or finish   Delete Remove   Esc Cancel",
                 Step::Pane { .. } => " Enter Use pane   Esc Back",
+                Step::PaddingValue { .. } => " Enter Save value   Esc Back",
                 _ => " ↑ ↓ Select   Enter Choose   Esc Back",
             },
             width,
@@ -284,6 +363,16 @@ impl TriggerPicker {
             };
             rows[1] = format!("{accent}{}\x1b[0m", clip(title, width));
             let prefix = clip("  Pane name   ", width.saturating_sub(1));
+            let (line, col) = input_row(input, &prefix, false, width);
+            rows[2] = format!("\x1b[7m{}\x1b[0m", padded(&line, width));
+            return Some((col, 2));
+        }
+        if let Step::PaddingValue { side, input, .. } = &self.step {
+            rows[1] = format!(
+                "{accent}{}\x1b[0m",
+                clip(&format!("  {} padding", SIDES[*side]), width)
+            );
+            let prefix = clip("  Amount   ", width.saturating_sub(1));
             let (line, col) = input_row(input, &prefix, false, width);
             rows[2] = format!("\x1b[7m{}\x1b[0m", padded(&line, width));
             return Some((col, 2));
@@ -304,6 +393,13 @@ impl TriggerPicker {
                 .iter()
                 .map(|s| s.to_string())
                 .collect(),
+            Step::Padding { values } => SIDES
+                .iter()
+                .zip(values)
+                .map(|(side, value)| format!("{side}   {value}"))
+                .chain(std::iter::once("Apply".into()))
+                .collect(),
+            Step::PaddingValue { .. } => unreachable!(),
         };
         let title = match self.step {
             Step::Actions => "Trigger actions",
@@ -311,6 +407,8 @@ impl TriggerPicker {
             Step::Foreground => "Match foreground color",
             Step::Background { .. } => "Match background color",
             Step::Alignment => "Text alignment",
+            Step::Padding { .. } => "Text padding",
+            Step::PaddingValue { .. } => unreachable!(),
         };
         rows[1] = format!("{accent}{}\x1b[0m", clip(&format!("  {title}"), width));
         let capacity = rows.len().saturating_sub(5).max(1);
@@ -415,5 +513,35 @@ mod tests {
             mushr::automation::parse_command(&picker.value()).unwrap(),
             ["move:Chat Room", "align:center"]
         );
+    }
+
+    #[test]
+    fn edits_individual_padding_sides_and_preserves_existing_values() {
+        let mut picker = TriggerPicker::new("padding:1,2,3,4").unwrap();
+        for _ in 0..8 {
+            picker.key(action("down"));
+        }
+        picker.key(action("enter")); // padding
+        picker.key(action("down"));
+        picker.key(action("enter")); // right
+        picker.key(action("backspace"));
+        picker.key(Key::Paste("12".into()));
+        picker.key(action("enter"));
+        picker.key(action("esc")); // discard changes to action
+        assert_eq!(picker.value(), "padding:1,2,3,4");
+        for _ in 0..8 {
+            picker.key(action("down"));
+        }
+        picker.key(action("enter"));
+        picker.key(action("down"));
+        picker.key(action("enter"));
+        picker.key(action("backspace"));
+        picker.key(Key::Paste("12".into()));
+        picker.key(action("enter"));
+        for _ in 0..3 {
+            picker.key(action("down"));
+        }
+        picker.key(action("enter")); // apply
+        assert_eq!(picker.value(), "padding:1,12,3,4");
     }
 }

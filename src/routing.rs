@@ -1,6 +1,8 @@
 //! Trigger-driven output routing for the main pane and named spawn panes.
 
-use crate::automation::{TextAlignment, TriggerAction, TriggerMatch, TriggerSet, strip_ansi};
+use crate::automation::{
+    TextAlignment, TextPadding, TriggerAction, TriggerMatch, TriggerSet, strip_ansi,
+};
 use crate::buffer::Scrollback;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -31,6 +33,8 @@ pub struct StyledLine {
     #[serde(default)]
     pub alignment: TextAlignment,
     #[serde(default)]
+    pub padding: TextPadding,
+    #[serde(default)]
     pub border: bool,
 }
 
@@ -44,6 +48,7 @@ impl StyledLine {
             plain,
             highlights: Vec::new(),
             alignment: TextAlignment::Left,
+            padding: TextPadding::default(),
             border: false,
         }
     }
@@ -56,6 +61,7 @@ impl StyledLine {
             plain,
             highlights: Vec::new(),
             alignment: TextAlignment::Left,
+            padding: TextPadding::default(),
             border: false,
         }
     }
@@ -235,13 +241,17 @@ impl OutputRouter {
             ..RouteResult::default()
         };
         let mut destinations = Vec::new();
-        // Matches arrive in priority order. The first explicit alignment wins.
+        // Matches arrive in priority order. Alignment and padding each use their first explicit value.
         let mut alignment = None;
+        let mut padding = None;
         for matched in &matches {
             for action in &matched.actions {
                 match action {
                     TriggerAction::Align(value) => {
                         alignment.get_or_insert(*value);
+                    }
+                    TriggerAction::Padding(value) => {
+                        padding.get_or_insert(*value);
                     }
                     TriggerAction::Border => line.border = true,
                     TriggerAction::Bell => result.bells += 1,
@@ -268,6 +278,9 @@ impl OutputRouter {
         }
         if let Some(value) = alignment {
             line.alignment = value;
+        }
+        if let Some(value) = padding {
+            line.padding = value;
         }
         result.highlights = line.highlights.clone();
         let weight = line_weight(&line);
@@ -304,6 +317,13 @@ fn unix_seconds() -> u64 {
 mod tests {
     use super::*;
     use crate::automation::{TriggerAction, TriggerRule};
+
+    #[test]
+    fn old_scrollback_lines_have_no_padding() {
+        let line: StyledLine = serde_json::from_str(r#"{"raw":"hello","border":true}"#).unwrap();
+        assert_eq!(line.padding, TextPadding::default());
+        assert!(line.border);
+    }
 
     #[test]
     fn clearing_recovery_keeps_live_output_and_saves_only_new_lines() {

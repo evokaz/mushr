@@ -664,7 +664,7 @@ impl Panes {
                     format!("{} [{state}, {origin}] {kind} {pattern} → {actions}", rule.name)
                 }).collect::<Vec<_>>().join("\n"))
             }
-            _ => Err("trigger syntax: trigger add <name> literal|regex <pattern> [bell|hide|activity|move:name|copy:name|highlight:fg|align:left/center/right|border] | trigger enable|disable <name> | trigger priority <name> <n> | trigger case <name> sensitive|insensitive | trigger suppress <name> on|off | trigger preview <text>".into()),
+            _ => Err("trigger syntax: trigger add <name> literal|regex <pattern> [bell|hide|activity|move:name|copy:name|highlight:fg|align:left/center/right|padding:top,right,bottom,left|border] | trigger enable|disable <name> | trigger priority <name> <n> | trigger case <name> sensitive|insensitive | trigger suppress <name> on|off | trigger preview <text>".into()),
         }
     }
 
@@ -1224,6 +1224,7 @@ fn set_trigger(
 fn action_name(a: &TriggerAction) -> String {
     match a {
         TriggerAction::Align(value) => format!("Align {}", value.as_str()),
+        TriggerAction::Padding(value) => format!("Padding {value}"),
         TriggerAction::Border => "Border".into(),
         TriggerAction::Bell => "Bell".into(),
         TriggerAction::Activity => "Mark activity".into(),
@@ -1245,6 +1246,7 @@ fn action_name(a: &TriggerAction) -> String {
 fn parse_actions(parts: &[String]) -> Result<Vec<TriggerAction>, String> {
     let mut actions = Vec::new();
     let mut aligned = false;
+    let mut padded = false;
     for part in parts {
         if matches!(
             part.split_once('=').map(|p| p.0),
@@ -1258,6 +1260,13 @@ fn parse_actions(parts: &[String]) -> Result<Vec<TriggerAction>, String> {
             "activity" => TriggerAction::Activity,
             "border" => TriggerAction::Border,
             _ => match part.split_once([':', '=']) {
+                Some(("padding", value)) => {
+                    if padded {
+                        return Err("Choose just one padding setting per trigger".into());
+                    }
+                    padded = true;
+                    TriggerAction::Padding(value.parse()?)
+                }
                 Some(("align", value)) => {
                     if aligned {
                         return Err("Choose just one alignment per trigger".into());
@@ -1296,7 +1305,7 @@ fn parse_actions(parts: &[String]) -> Result<Vec<TriggerAction>, String> {
                 }
                 _ => {
                     return Err(format!(
-                        "Unknown action {part}. Use bell, hide, activity, highlight:color, move:pane, copy:pane, align:center or border"
+                        "Unknown action {part}. Use bell, hide, activity, highlight:color, move:pane, copy:pane, align:center, padding:top,right,bottom,left or border"
                     ));
                 }
             },
@@ -1477,10 +1486,18 @@ mod tests {
     }
 
     #[test]
+    fn rejects_invalid_trigger_padding() {
+        for value in ["1,2,3", "1,2,3,4,5", "0,-1,0,0", "0,0,0,65536", "0,,0,0"] {
+            assert!(parse_actions(&[format!("padding:{value}")]).is_err());
+        }
+        assert!(parse_actions(&["padding:1,2,3,4".into(), "padding:0,0,0,0".into()]).is_err());
+    }
+
+    #[test]
     fn formatted_trigger_survives_reload_and_preserves_copied_text() {
         let (mut p, root) = panes();
-        p.command("trigger add notice literal alert highlight:yellow,blue align:center border copy:Alerts bell priority=5").unwrap();
-        p.command("trigger add fallback literal alert align:right")
+        p.command("trigger add notice literal alert highlight:yellow,blue align:center padding:1,2,3,4 border copy:Alerts bell priority=5").unwrap();
+        p.command("trigger add fallback literal alert align:right padding:0,0,0,8")
             .unwrap();
         assert!(
             p.command("trigger add notice literal alert align:middle")
@@ -1488,15 +1505,15 @@ mod tests {
         );
         p.reload_automation().unwrap();
         let preview = p.command("trigger preview alert").unwrap();
-        assert!(
-            preview
-                .contains("Highlight yellow on blue, Align center, Border, Copy to Alerts, Bell")
-        );
+        assert!(preview.contains(
+            "Highlight yellow on blue, Align center, Padding 1,2,3,4, Border, Copy to Alerts, Bell"
+        ));
         assert!(p.line(cells("An alert!")).0);
         for buffer in [p.router.main(), p.router.spawn("Alerts").unwrap()] {
             let line = buffer.visible(1).next().unwrap();
             assert_eq!(line.text(), "An alert!");
             assert_eq!(line.alignment, TextAlignment::Center);
+            assert_eq!(line.padding.to_string(), "1,2,3,4");
             assert!(line.border);
             assert_eq!((line.highlights[0].start, line.highlights[0].end), (3, 8));
         }

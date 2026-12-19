@@ -45,6 +45,7 @@ pub(super) fn trigger_actions(rule: &mushr::automation::TriggerRule) -> Vec<Stri
         .iter()
         .map(|action| match action {
             A::Align(alignment) => format!("align:{}", alignment.as_str()),
+            A::Padding(p) => format!("padding:{p}"),
             A::Border => "border".into(),
             A::Bell => "bell".into(),
             A::Hide => "hide".into(),

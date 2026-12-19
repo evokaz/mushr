@@ -678,7 +678,11 @@ fn wrap_line(
     parser.feed(line.raw.as_bytes());
     // Keep at least one row of text visible in a shallow split.
     let border = line.border && height >= 3;
-    let prefix = if time && limit.unwrap_or(w).min(w) >= if border { 16 } else { 12 } {
+    let available = limit
+        .unwrap_or(w)
+        .min(w)
+        .saturating_sub(usize::from(line.padding.left) + usize::from(line.padding.right));
+    let prefix = if time && available >= if border { 16 } else { 12 } {
         format!(
             "{:02}:{:02}:{:02} ",
             line.timestamp / 3600 % 24,
@@ -688,15 +692,54 @@ fn wrap_line(
     } else {
         String::new()
     };
-    wrap_formatted(
-        parser.partial(),
-        &line.highlights,
-        w,
-        limit,
-        prefix,
-        line.alignment,
-        border,
-    )
+    let cells = parser.partial();
+    let padding = line.padding;
+    let render = |width, limit| {
+        wrap_formatted(
+            cells,
+            &line.highlights,
+            width,
+            limit,
+            prefix,
+            line.alignment,
+            border,
+        )
+    };
+    if padding == crate::automation::TextPadding::default() {
+        return render(w, limit);
+    }
+    // Reserve space inside the configured pane width, outside the border.
+    let outer = limit.unwrap_or(w).min(w);
+    if outer == 0 {
+        return vec![String::new()];
+    }
+    let widest = cells
+        .iter()
+        .map(|c| c.ch)
+        .collect::<String>()
+        .graphemes(true)
+        .map(|g| g.width())
+        .max()
+        .unwrap_or(1)
+        .max(1);
+    let minimum = (widest + 2 * usize::from(border)).min(outer);
+    let left = usize::from(padding.left).min(outer - minimum);
+    let right = usize::from(padding.right).min(outer - minimum - left);
+    // Keep at least one displayable character when the pane is narrow.
+    let inner = outer - left - right;
+    let rows = render(inner, None);
+    let blank = " ".repeat(w);
+    let reserved = rows.len().min(height);
+    let available = height.saturating_sub(reserved);
+    let top = usize::from(padding.top).min(available);
+    let bottom = usize::from(padding.bottom).min(available - top);
+    let mut result = Vec::with_capacity(top + rows.len() + bottom);
+    result.extend(std::iter::repeat_n(blank.clone(), top));
+    let before = " ".repeat(left);
+    let after = " ".repeat(w - left - inner);
+    result.extend(rows.into_iter().map(|row| format!("{before}{row}{after}")));
+    result.extend(std::iter::repeat_n(blank, bottom));
+    result
 }
 fn append(out: &mut [String], end: &mut usize, rows: Vec<String>) {
     for line in rows.into_iter().rev().take(*end) {
@@ -1150,6 +1193,44 @@ mod tests {
         let rows = wrap_line(&line, 16, 4, false, None);
         assert_eq!(strip_ansi(&rows[1]), " │      row 01 │");
         assert_eq!(strip_ansi(&rows[2]), " │ example two │");
+    }
+
+    #[test]
+    fn trigger_padding_reserves_each_side_before_wrapping() {
+        let mut line = StyledLine::plain("one two three");
+        line.border = true;
+        line.alignment = crate::automation::TextAlignment::Right;
+        line.padding = crate::automation::TextPadding {
+            top: 1,
+            right: 2,
+            bottom: 1,
+            left: 3,
+        };
+        let rows = wrap_line(&line, 16, 10, false, None);
+        let plain: Vec<_> = rows.iter().map(|row| strip_ansi(row)).collect();
+        assert_eq!(plain.len(), 6);
+        assert_eq!(plain[0], "                ");
+        assert_eq!(plain[1], "   ┌─────────┐  ");
+        assert_eq!(plain[2], "   │ one two │  ");
+        assert_eq!(plain[3], "   │   three │  ");
+        assert_eq!(plain[4], "   └─────────┘  ");
+        assert_eq!(plain[5], "                ");
+    }
+
+    #[test]
+    fn excessive_padding_preserves_text_in_small_panes() {
+        let mut line = StyledLine::plain("界");
+        line.border = true;
+        line.padding = crate::automation::TextPadding {
+            top: u16::MAX,
+            right: u16::MAX,
+            bottom: u16::MAX,
+            left: u16::MAX,
+        };
+        let rows = wrap_line(&line, 4, 3, false, None);
+        assert!(rows.iter().any(|row| strip_ansi(row).contains('界')));
+        assert!(rows.iter().all(|row| strip_ansi(row).width() <= 4));
+        assert_eq!(rows.len(), 3);
     }
 
     #[test]

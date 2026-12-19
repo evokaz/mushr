@@ -238,9 +238,57 @@ impl TextAlignment {
     }
 }
 
+/// Space around a triggered block, in terminal rows and columns.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct TextPadding {
+    pub top: u16,
+    pub right: u16,
+    pub bottom: u16,
+    pub left: u16,
+}
+
+impl std::fmt::Display for TextPadding {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{},{},{},{}",
+            self.top, self.right, self.bottom, self.left
+        )
+    }
+}
+
+impl std::str::FromStr for TextPadding {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        let invalid = || {
+            "Use padding:top,right,bottom,left with four nonnegative integers up to 65535"
+                .to_owned()
+        };
+        let mut sides = value.split(',');
+        let mut next = || {
+            sides
+                .next()
+                .and_then(|side| side.parse().ok())
+                .ok_or_else(invalid)
+        };
+        let padding = Self {
+            top: next()?,
+            right: next()?,
+            bottom: next()?,
+            left: next()?,
+        };
+        if sides.next().is_some() {
+            return Err(invalid());
+        }
+        Ok(padding)
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum TriggerAction {
     Align(TextAlignment),
+    Padding(TextPadding),
     Border,
     Bell,
     Highlight {

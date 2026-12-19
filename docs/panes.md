@@ -72,7 +72,9 @@ quotes. Press **Enter** on **Actions** to open the picker. Use the arrow
 keys to browse actions and read what each one does. Press Enter to add one.
 For **Move to pane** or **Copy to pane**, type a name or use Up and Down to select an existing pane. New panes open
 on the first match. For **Highlight match**, choose a text color and then
-a background. Choose **Done**, then Tab to **Confirm** and press Enter to save.
+a background. For **Padding**, select a side, enter its size and press Enter.
+Repeat for any other sides, then choose **Apply**.
+Choose **Done**, then Tab to **Confirm** and press Enter to save.
 
 To remove an action, select its current entry and press Delete. Esc backs out
 of a choice or cancels the picker without changing the form.
@@ -104,6 +106,19 @@ If several rules set alignment, the first one in priority order wins.
 rows. The box fits the widest row with one space on either side when room
 allows. Alignment positions the whole box. Copies share the formatting. For example, try
 `/trigger add alerts literal WARNING highlight:brightred align:center border bell`.
+
+Use `padding:top,right,bottom,left` to leave space outside the message and
+its optional border. Top and bottom count blank rows. Right and left count
+columns reserved before wrapping. Use zero for sides that need no space.
+Padding is optional. The first matching rule that sets padding wins.
+
+For example, in an 80-column pane these triggers keep incoming and outgoing
+messages on opposite halves of the pane, even when they wrap.
+
+```text
+/trigger add incoming literal "pages you:" align:left border padding:0,40,0,0
+/trigger add outgoing literal "You page" align:right border padding:0,0,0,40
+```
 
 Once a trigger opens a pane, use **F2 → Panes → Dock pane** to place it
 to the left, right, above or below the main output. The input stays at the
