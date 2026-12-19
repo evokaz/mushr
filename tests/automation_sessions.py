@@ -139,7 +139,7 @@ with tempfile.TemporaryDirectory() as home, socket.socket() as listener:
             key(down + b"\r")  # Center
             wait_for(b"Trigger actions")
             key(down * 7 + b"\r")  # Border
-            key(down * 8 + b"\r\t\r")  # Done, then confirm
+            key(down * 9 + b"\r\t\r")  # Done, then confirm
             wait_for(b"trigger page saved")
             key(b"\x1b")
             time.sleep(.25)
