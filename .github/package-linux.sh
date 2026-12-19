@@ -83,7 +83,8 @@ asset=$(jq -er --arg name "runtime-$arch" '.assets[] | select(.name == $name)' "
 digest=$(jq -er '.digest | select(startswith("sha256:"))' <<< "$asset")
 curl -fsSL --retry 3 "$(jq -er .browser_download_url <<< "$asset")" -o "$out.AppImage"
 echo "${digest#sha256:}  $out.AppImage" | sha256sum -c -
-mksquashfs "$app" "$work/app.squashfs" -noappend -root-owned -comp xz
+# The Type 2 runtime supports zlib and zstd, but cannot extract xz.
+mksquashfs "$app" "$work/app.squashfs" -noappend -root-owned -comp zstd
 cat "$work/app.squashfs" >> "$out.AppImage"
 chmod +x "$out.AppImage"
 (cd "$work" && "$out.AppImage" --appimage-extract)
