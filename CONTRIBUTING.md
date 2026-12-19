@@ -28,3 +28,15 @@ python3 tests/automation_sessions.py
 ```
 
 When changing user-facing behavior, update the relevant [controls](docs/controls.md), [profiles](docs/profiles.md) or [panes and automation](docs/panes.md) guide. Check the [quick start](README.md#start-playing) if a default or menu path changes.
+
+## Publishing a release
+
+Update the package version in Cargo.toml and Cargo.lock and commit both files.
+Push a tag matching that commit's version (for example, `v0.2.3` for `0.2.3`).
+Only stable `vMAJOR.MINOR.PATCH` versions are supported. After CI passes,
+GitHub Actions publishes a release with generated notes, SHA256SUMS and
+eight downloads. Each architecture gets Linux DEB, RPM and AppImage files
+and a standalone Windows EXE. Choose `x86_64` for Intel/AMD or `aarch64` for ARM64.
+
+Linux builds target Ubuntu 22.04 (glibc 2.35). The AppImage bundles OpenSSL.
+Make it executable with `chmod +x` and launch it from a terminal.
