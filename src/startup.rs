@@ -1,6 +1,34 @@
 //! Select the saved profiles that opt in to startup connections.
 
-use mushr::{config::WorldProfile, profiles::Profile};
+use mushr::{
+    config::{SessionTarget, WorldProfile},
+    profiles::{self, Profile},
+};
+
+pub fn requested_target(worlds: &[WorldProfile], value: &str) -> Result<SessionTarget, String> {
+    let lookup = |name| {
+        let id = profiles::world_id(worlds, name)?;
+        Ok::<_, String>(worlds.iter().find(|w| w.id == id))
+    };
+    // A complete world name takes precedence over the character separator.
+    if let Some(world) = lookup(value)? {
+        return Ok(SessionTarget::World {
+            world_id: world.id.clone(),
+            character_id: None,
+        });
+    }
+    let unknown = || format!("Unknown world or character: {value}");
+    let (name, character) = value.split_once('.').ok_or_else(unknown)?;
+    let world = lookup(name)?.ok_or_else(unknown)?;
+    let id = profiles::character_id(world, character)?;
+    if !world.characters.iter().any(|c| c.id == id) {
+        return Err(unknown());
+    }
+    Ok(SessionTarget::World {
+        world_id: world.id.clone(),
+        character_id: Some(id),
+    })
+}
 
 pub fn profiles(worlds: &[WorldProfile]) -> Vec<Profile> {
     let mut profiles = Vec::new();

@@ -15,6 +15,8 @@ Choose **Add character** or type `/character add`, select a saved world, then en
 
 ## Reopening worlds
 
+Run `mushr Home` to connect to a saved world or `mushr Home.Hero` to connect as a saved character. Use names or IDs and quote spaces, as in `mushr "My World.Hero"`. Mushr restores your tabs, then focuses and connects the requested tab, opening it if needed. Other tabs follow their usual startup settings.
+
 Start mushr without a server address to reopen the tabs you left open when you quit. Mushr restores their order and the active tab, including Quick connect tabs. Giving a server address on the command line opens just that address.
 
 **Tabs reopen offline by default**, including worlds saved before this option was added. Type `/reconnect` to connect the active tab. Quick connect tabs always reopen offline.

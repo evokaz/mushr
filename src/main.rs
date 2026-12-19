@@ -386,8 +386,8 @@ impl App {
             .map_err(|e| format!("Could not save open worlds: {e}"))
     }
 
-    fn restore_open_sessions(&mut self) -> Result<()> {
-        let state = self
+    fn restore_open_sessions(&mut self, requested: Option<&str>) -> Result<()> {
+        let mut state = self
             .store
             .load_open_sessions()
             .map_err(|e| format!("Could not restore open worlds: {e}"))?;
@@ -395,6 +395,28 @@ impl App {
         let mut errors = Vec::new();
         let mut can_prune = true;
         let worlds = self.store.load_worlds().map_err(|e| e.to_string());
+        let mut request_error = None;
+        let mut explicit = None;
+        if let (Some(value), Ok(worlds)) = (requested, &worlds) {
+            match startup::requested_target(worlds, value) {
+                Ok(target) => {
+                    let index = state
+                        .sessions
+                        .iter()
+                        .position(|s| s.target == target)
+                        .unwrap_or_else(|| {
+                            state.sessions.push(OpenSession {
+                                target,
+                                disconnected: false,
+                            });
+                            state.sessions.len() - 1
+                        });
+                    explicit = Some(index);
+                    state.active = index;
+                }
+                Err(error) => request_error = Some(error),
+            }
+        }
         for (index, entry) in state.sessions.into_iter().enumerate() {
             let profile: Result<Option<Profile>> = match &entry.target {
                 SessionTarget::World {
@@ -425,8 +447,12 @@ impl App {
                 Ok(Some(p)) => self.open_target(
                     p,
                     entry.target,
-                    OpenMode::Restore {
-                        disconnected: entry.disconnected,
+                    if explicit == Some(index) {
+                        OpenMode::Connect
+                    } else {
+                        OpenMode::Restore {
+                            disconnected: entry.disconnected,
+                        }
                     },
                 ),
                 Ok(None) => {
@@ -465,13 +491,13 @@ impl App {
         }
         self.active = selected.unwrap_or(0);
         if can_prune
-            && (!errors.is_empty() || self.sessions.len() != restored_count)
+            && (explicit.is_some() || !errors.is_empty() || self.sessions.len() != restored_count)
             && let Err(e) = self.save_open_sessions()
         {
             errors.push(e);
         }
         if errors.is_empty() {
-            Ok(())
+            request_error.map_or(Ok(()), Err)
         } else {
             Err(format!(
                 "Some worlds could not be restored: {}",
@@ -637,15 +663,16 @@ fn main() -> io::Result<()> {
         input_width: appearance.4,
         input_divider_drag: None,
     };
-    if let Some(addr) = std::env::args().nth(1) {
-        if let Err(e) = app.quick(&addr) {
+    let argument = std::env::args().nth(1);
+    if let Some(addr) = argument.as_deref().filter(|s| s.contains(':')) {
+        if let Err(e) = app.quick(addr) {
             app.notice = e
         }
     } else {
-        if let Err(e) = app.restore_open_sessions() {
+        if let Err(e) = app.restore_open_sessions(argument.as_deref()) {
             app.notice = e;
         }
-        if app.sessions.is_empty() {
+        if app.sessions.is_empty() && argument.is_none() {
             app.menu("Menu");
         }
     }

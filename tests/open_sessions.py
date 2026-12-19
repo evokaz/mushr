@@ -168,4 +168,28 @@ with tempfile.TemporaryDirectory() as home, listener() as first, listener() as s
             app.wait_for(b"Connected")
             assert not select.select([first, second], [], [], .3)[0]
             app.quit()
+# Explicit launches reuse disconnected tabs and focus the requested profile.
+with tempfile.TemporaryDirectory() as home, listener() as server:
+    with client(home) as app:
+        app.wait_for(b"Menu")
+        app.send(b"\x1b")
+        app.command(f"/world add Home 127.0.0.1 {server.getsockname()[1]} plain")
+        app.wait_for(b"world added: home")
+        app.command("/character add home Hero Hero")
+        app.wait_for(b"character added: home/hero")
+        app.quit()
+    for target, active, count in [("Home", 0, 1), ("home.Hero", 1, 2), ("home", 0, 2), ("home.hero", 1, 2)]:
+        with client(home, target) as app, server.accept()[0] as session:
+            session.sendall(b"Requested profile ready\r\n")
+            app.wait_for(b"Requested profile ready")
+            assert not select.select([server], [], [], .2)[0]
+            state = json.loads(next(Path(home).rglob("open-sessions.json")).read_text())["data"]
+            assert state["active"] == active and len(state["sessions"]) == count, state
+            app.command("/disconnect")
+            app.wait_for(b"Disconnected")
+            app.quit()
+    with client(home, "home.missing") as app:
+        app.wait_for(b"Unknown world or character")
+        assert not select.select([server], [], [], .2)[0]
+        app.quit()
 print("open sessions restored")
