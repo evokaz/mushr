@@ -1,17 +1,26 @@
 name: CI
 on: [push, pull_request]
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 jobs:
   test:
     strategy:
       matrix:
-        os: [macos-latest, ubuntu-latest, windows-latest]
+        os: >-
+          ${{ fromJSON(
+            (github.event_name == 'pull_request' || startsWith(github.ref, 'refs/tags/v'))
+            && '["macos-latest", "ubuntu-latest", "windows-latest"]'
+            || '["ubuntu-latest"]'
+          ) }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
-      - run: cargo fmt --check
+      - if: runner.os == 'Linux'
+        run: cargo fmt --check
       - run: cargo test --locked
       - run: cargo test --locked -- --ignored
       - run: cargo clippy --locked --all-targets -- -D warnings
