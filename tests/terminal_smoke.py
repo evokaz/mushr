@@ -2,6 +2,7 @@
 
 Uses a local mock server and a pseudo-terminal, so it requires loopback access.
 """
+import errno
 import fcntl
 import os
 import pty
@@ -70,12 +71,19 @@ with tempfile.TemporaryDirectory() as home:
         ready, _, _ = select.select([master], [], [], 0.1)
         if ready:
             try:
-                output.extend(os.read(master, 65536))
-            except OSError:
+                if not os.read(master, 65536):  # macOS EOF
+                    break
+            except OSError as exc:
+                if exc.errno != errno.EIO:  # Linux PTY hangup
+                    raise
                 break
-    if proc.poll() is None:
+    # The PTY can close before the child's exit status is available.
+    try:
+        proc.wait(timeout=max(0, deadline - time.monotonic()))
+    except subprocess.TimeoutExpired as exc:
         proc.kill()
-        raise AssertionError("client did not exit")
+        proc.wait()
+        raise AssertionError("client did not exit") from exc
     assert proc.returncode == 0, proc.returncode
 os.close(master)
 server.close()
