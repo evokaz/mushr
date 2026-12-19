@@ -280,20 +280,40 @@ fn list_worlds_edit_key_opens_selected_world() {
 }
 
 #[test]
-fn saved_world_selection_switches_to_existing_connection() {
+fn saved_world_selection_reuses_connected_and_disconnected_tabs() {
     let (mut app, _rx, root) = test_app();
     profiles::manage(&app.store, "world add alpha Alpha localhost 1").unwrap();
-    app.menu("Worlds");
-    app.choose(Choice::WorldEntry("alpha".into(), None))
-        .unwrap();
-    app.sessions[0].connected = true;
-    app.quick("127.0.0.1:2").unwrap();
-    assert_eq!(app.active, 1);
-    app.menu("Worlds");
-    app.choose(Choice::WorldEntry("alpha".into(), None))
-        .unwrap();
+    profiles::manage(&app.store, "character add alpha hero Hero hero").unwrap();
+    let world = || Choice::WorldEntry("alpha".into(), None);
+    let hero = || Choice::WorldEntry("alpha".into(), Some("hero".into()));
+    app.choose(world()).unwrap();
+    app.choose(hero()).unwrap();
     assert_eq!(app.sessions.len(), 2);
-    assert_eq!(app.active, 0);
+    assert_eq!(app.active, 1);
+
+    for connected in [false, true] {
+        for session in &mut app.sessions {
+            session.connected = connected;
+            session.disconnected = !connected;
+        }
+        for (index, entry) in [world(), hero()].into_iter().enumerate() {
+            app.menu("Worlds");
+            app.choose(entry).unwrap();
+            assert_eq!(app.sessions.len(), 2);
+            assert_eq!(app.active, index);
+            assert!(app.overlay.is_none());
+            assert_eq!(app.sessions[index].disconnected, !connected);
+        }
+
+        app.menu("Connections");
+        let menu = app.overlay.as_mut().unwrap();
+        menu.sidebar = false;
+        menu.index = 0;
+        app.key(action("enter")).unwrap();
+        assert_eq!(app.active, 0);
+        assert_eq!(app.sessions.len(), 2);
+        assert_eq!(app.sessions[0].disconnected, !connected);
+    }
     for session in &app.sessions {
         let _ = session.tx.try_send(Command::Close);
     }

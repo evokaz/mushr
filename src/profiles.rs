@@ -646,7 +646,7 @@ fn manage_settings(store: &ConfigStore, args: &[String]) -> Result<String, Strin
                             .parse::<usize>()
                             .ok()
                             .filter(|n| *n > 0)
-                            .ok_or("History limit must be positive")?
+                            .ok_or("Command history limit must be positive")?
                     }
                     Some(("persist", value)) => global.history.persist = parse_bool(value)?,
                     _ => return Err(format!("Invalid global history option {field}")),

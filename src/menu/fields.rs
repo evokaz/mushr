@@ -99,7 +99,7 @@ fn spec(cmd: &str) -> Option<(&'static str, Vec<Spec>)> {
         "settings history <limit=number> [persist=on|off]" => (
             "settings history",
             vec![
-                keyed("Limit?", "limit"),
+                keyed("Command history limit?", "limit"),
                 keyed("Persist (on or off)?", "persist"),
             ],
         ),

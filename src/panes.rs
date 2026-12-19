@@ -59,7 +59,7 @@ pub const MENU: &[(&str, &str)] = &[
     ("Text origin", "pane origin <name> <top|bottom>"),
 ];
 
-const DEFAULT_SCROLLBACK: usize = 2_000;
+const DEFAULT_SCROLLBACK: usize = 10_000;
 
 /// Where short blocks of pane output are anchored.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1522,6 +1522,7 @@ mod tests {
     #[test]
     fn edit_values_reflect_current_scope_and_pane_state() {
         let (mut panes, root) = panes();
+        assert_eq!(panes.scrollback_limit(), 10_000);
         assert_eq!(panes.edit_scope(), "global");
         assert!(!panes.timestamps_enabled());
         panes.command("timestamps on").unwrap();

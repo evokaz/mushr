@@ -591,7 +591,11 @@ impl App {
             ),
             WorldEntry(id, character_id) => {
                 if let Some(index) = self.sessions.iter().position(|session| {
-                    session.connected && matches!(&session.target, SessionTarget::World { world_id, character_id: existing } if *world_id == id && *existing == character_id)
+                    matches!(
+                        &session.target,
+                        SessionTarget::World { world_id, character_id: existing }
+                            if *world_id == id && *existing == character_id
+                    )
                 }) {
                     self.overlay = None;
                     self.switch(index);

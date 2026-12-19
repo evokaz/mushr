@@ -73,7 +73,9 @@ Use `/recent` to search up to 100 local commands shared across tabs until you qu
 
 F5 or `/pane history` splits the focused pane into scrollback and live output. Use `/scroll live` to return to the newest output.
 
-Input history defaults to 10,000 entries per connection and is kept in memory. Open **F2 → Settings → History settings** to change these defaults. For example, `/settings history limit=1000 persist=on` saves up to 1,000 commands between sessions.
+Each pane keeps 10,000 lines of output in scrollback by default.
+
+Under **F2 → Settings → History settings**, **Command history limit** controls how many commands each connection remembers for recall. The default is 10,000 commands. History stays in memory unless you enable persistence. For example, `/settings history limit=1000 persist=on` saves up to 1,000 commands between sessions.
 
 Main output wraps at word boundaries at 80 columns by default, or sooner in narrower panes. Use `/output width 100` or F2 → Settings → Appearance → Output width to change the maximum across connections. Long words split as needed. This only changes how text is displayed.
 
