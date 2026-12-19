@@ -16,6 +16,8 @@ When you quit and start mushr again without an address, it [reopens your tabs](d
 2. Use Tab or Up and Down to move between fields. Left and Right cycle through choices. A question mark marks an optional field. Press Enter on **Confirm** or click it.
 3. Open **F3** again and choose the saved world. For automatic login, follow the [profile guide](docs/profiles.md). Saved passwords are plaintext in a separate private file. Anyone who can read the file or a backup can read the passwords.
 
+To save a transcript from the first connection, choose **F3 → Add character**, select the world and set **Log transcripts** to **on**. New characters inherit the world’s [logging settings](docs/profiles.md#logging) by default.
+
 ## Set up automation
 
 Open **F2 → Automation** and choose **Add trigger**, **Add alias** or

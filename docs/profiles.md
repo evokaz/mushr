@@ -11,7 +11,7 @@ In **Add world**, only Name, Host, and Port are required. Set Login to **templat
 
 The **Saved worlds** tree shows saved worlds with their characters underneath. Worlds without characters stay visible. Type `/character list` to list all characters, or `/character list <world>` to see IDs, names, and usernames for one world.
 
-Choose **Add character** or type `/character add`, select a saved world, then enter the character name and username. Press Escape in the form to return to the world list.
+Choose **Add character** or type `/character add`, select a saved world, then enter the character name. Leave **Username** blank to use the character name. You can also configure [logging](#logging) before you confirm. Press Escape in the form to return to the world list.
 
 ## Reopening worlds
 
@@ -58,7 +58,7 @@ verification.
 
 ```text
 character list [world]
-character add <world> <name> <username> [auto=true] [credential=<key>]
+character add <world> <name> <username> [auto=true] [credential=<key>] [logging=inherit|on|off]
 character edit <world> <character> name=<name> username=<username> auto=<on|off>
 character edit <world> <character> credential=<key>
 character password
@@ -82,11 +82,22 @@ For example, `/character edit Home Hero auto=true login=template` selects templa
 
 ## Logging
 
-Use the **Logging** section in **Edit world** or **Edit character** to configure
-transcripts. Logging starts off for new worlds. Characters inherit their world's
-logging by default. Switch a character to **on** or **off** to override it, or
-choose **inherit** to follow the world's settings again. Changes take effect on
-the next connection. Existing worlds that used global logging defaults keep
+In **Edit world**, set **Log transcripts** to choose the default for that world.
+Logging starts off for new worlds.
+
+In **Add character** or **Edit character**, use Left and Right on **Log transcripts**
+to choose how mushr records that character’s sessions.
+
+- **inherit** follows the world’s settings, including later changes. This is the default.
+- **on** shows the world’s current settings as a starting point. Customize the directory,
+  filename, rotation, timestamps, commands and color for this character.
+- **off** skips transcripts for this character even when the world records them.
+
+Select **Confirm** to save. Changes apply on the next connection. For example,
+`/character add Home Alice Alice logging=on commands=off` records Alice’s first
+session without including her outgoing commands.
+
+Existing worlds that used global logging defaults keep
 those settings when they move to per-world logging.
 
 ```text
