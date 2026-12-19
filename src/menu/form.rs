@@ -167,7 +167,7 @@ impl Form {
             && let Some(session) = app.sessions.get(app.active)
         {
             let mut limit = InputBuffer::new();
-            limit.set_text(&session.panes.scrollback_limit().to_string());
+            limit.set_text(session.panes.scrollback_limit().to_string());
             form.fields.push((fields::SCROLLBACK_LIMIT_LABEL, limit));
             return form;
         }

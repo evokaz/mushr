@@ -3429,7 +3429,8 @@ mod tests {
         for _ in 0..3 {
             app.key(action("right")).unwrap();
         }
-        for _ in 0..9 {
+        // Prompt login hides the template field. Tab from Login to Save.
+        for _ in 0..8 {
             app.key(action("tab")).unwrap();
         }
         app.key(action("enter")).unwrap();
