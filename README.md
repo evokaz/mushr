@@ -2,9 +2,54 @@
 
 A Rust terminal client for MUSH, MUD and MUX worlds. Each connection has its own command editor, history, scrollback and pane layout. The client continues reading other worlds while you browse menus or scroll back.
 
+## Install from source
+
+Install the current stable [Rust toolchain](https://rustup.rs/) (including Cargo) and the build tools for your platform.
+
+- **Linux** requires a C compiler and linker, `pkg-config` and OpenSSL development headers. Choose the command for your distribution.
+
+  **Debian / Ubuntu**
+
+  ```sh
+  sudo apt install build-essential pkg-config libssl-dev
+  ```
+
+  **Fedora / RHEL**
+
+  ```sh
+  sudo dnf install gcc pkgconf-pkg-config openssl-devel
+  ```
+
+  **Arch Linux / Manjaro**
+
+  ```sh
+  sudo pacman -S --needed base-devel openssl
+  ```
+
+  **openSUSE**
+
+  ```sh
+  sudo zypper install gcc pkg-config libopenssl-devel
+  ```
+
+  **Alpine Linux (run as root)**
+
+  ```sh
+  apk add build-base pkgconf openssl-dev
+  ```
+
+- **macOS** requires the Xcode Command Line Tools. Run `xcode-select --install` if needed.
+- **Windows** with the default MSVC toolchain requires Visual Studio Build Tools with the **Desktop development with C++** workload and a Windows SDK.
+
+From the directory containing `Cargo.toml`, run
+
+```sh
+cargo install --path .
+```
+
 ## Start playing
 
-Install a current stable Rust toolchain. Linux builds also need pkg-config and OpenSSL development headers. Run `cargo run --locked` in a UTF-8 terminal with VT support, or build an optimized binary with `cargo build --release --locked`.
+Run `mushr` in a UTF-8 terminal with VT support.
 
 On your first launch, the menu opens with **Worlds** selected. Press Right, then choose **Quick connect** and enter a host and port. Enter `tls` in Security for certificate-verified TLS. Leaving Security blank uses plain TCP and sends traffic and passwords unencrypted. On the command line, use `tls://host:port` or `host:port`.
 
@@ -65,6 +110,8 @@ Configuration lives in `~/Library/Application Support/mushr` on macOS, `$XDG_CON
 Use **F2 → Settings → Advanced** to [back up, import or reset your configuration](docs/controls.md#backups-and-factory-reset). Backups contain saved passwords in plaintext.
 
 ## Development
+
+Run locally with `cargo run --locked` or build an optimized binary with `cargo build --release --locked`.
 
 Run `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings` and `cargo test --locked -- --include-ignored`. The last command includes tests that listen on loopback. On Unix, build with `cargo build --locked` and run `python3 tests/terminal_smoke.py`, `python3 tests/sessions.py` and `python3 tests/open_sessions.py` to exercise the terminal against local mock worlds.
 
