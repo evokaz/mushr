@@ -3,8 +3,8 @@
 use crate::{
     ansi::Cell,
     automation::{
-        AliasRule, AliasTable, AutomationRegistry, TextAlignment, TriggerAction, TriggerPattern,
-        TriggerRule, parse_command,
+        AliasRule, AliasTable, AutomationRegistry, MacroRule, TextAlignment, TriggerAction,
+        TriggerPattern, TriggerRule, parse_command,
     },
     buffer::Scrollback,
     config::ConfigStore,
@@ -35,6 +35,8 @@ pub const MENU: &[(&str, &str)] = &[
         "trigger case <name> <sensitive|insensitive>",
     ),
     ("Trigger suppression", "trigger suppress <name> <on|off>"),
+    ("List macros", "macro list"),
+    ("Add macro", "macro add <key> <command>"),
     ("Swap panes", "pane swap <name>"),
     ("Reset layout", "pane reset"),
     ("Timestamps", "timestamps <on|off>"),
@@ -199,6 +201,48 @@ impl Panes {
             _ => None,
         }
     }
+    pub fn edit_macros(&self) -> &[MacroRule] {
+        self.edit_rules().map_or(&[], |r| r.macros.as_slice())
+    }
+
+    fn find_macro(&self, key: &str) -> Option<(&MacroRule, &'static str)> {
+        let world = self.world.as_ref();
+        let character_rules = world
+            .and_then(|w| self.registry.characters.get(w))
+            .and_then(|c| c.get(self.character.as_ref()?));
+        let world_rules = world.and_then(|w| self.registry.worlds.get(w));
+        [
+            ("character", character_rules),
+            ("world", world_rules),
+            ("global", Some(&self.registry.global)),
+        ]
+        .into_iter()
+        .find_map(|(origin, rules)| {
+            let rule = rules?
+                .macros
+                .iter()
+                .find(|r| r.key.eq_ignore_ascii_case(key))?;
+            Some((rule, origin))
+        })
+    }
+
+    pub fn effective_macros(&self) -> Vec<(MacroRule, &'static str)> {
+        self.registry
+            .effective(self.world.as_deref(), self.character.as_deref())
+            .macros
+            .into_iter()
+            .map(|rule| {
+                let origin = self.find_macro(&rule.key).unwrap().1;
+                (rule, origin)
+            })
+            .collect()
+    }
+
+    pub fn macro_command_for_key(&self, key: &str) -> Option<String> {
+        let (rule, _) = self.find_macro(key)?;
+        rule.enabled.then(|| rule.command.clone())
+    }
+
     pub fn edit_aliases(&self) -> &[AliasRule] {
         self.edit_rules().map_or(&[], |r| r.aliases.as_slice())
     }
@@ -432,10 +476,11 @@ impl Panes {
         let Some(section) = parts.first().map(String::as_str) else {
             return Ok(String::new());
         };
-        if matches!(section, "alias" | "trigger") {
+        if matches!(section, "alias" | "trigger" | "macro") {
             self.reload_automation()?;
         }
         match section {
+            "macro" => self.macro_command(&parts),
             "alias" => self.alias_command(&parts),
             "trigger" => self.trigger_command(&parts),
             "pane" => {
@@ -456,8 +501,59 @@ impl Panes {
                 self.reload_automation()?;
                 Ok("reloaded".to_owned())
             }
-            "help" => Ok("alias, trigger, pane, scroll, save, reload".to_owned()),
+            "help" => Ok("alias, macro, trigger, pane, scroll, save, reload".to_owned()),
             _ => Err(format!("unknown local command: {section}")),
+        }
+    }
+
+    fn macro_command(&mut self, parts: &[String]) -> Result<String, String> {
+        let key = |index: usize| -> Result<String, String> {
+            crate::controls::normalize_key(parts.get(index).ok_or("Expected a key")?)
+        };
+        let command = |index: usize| -> Result<String, String> {
+            let value = parts.get(index..).unwrap_or_default().join(" ");
+            if value.trim().is_empty() || value.contains(['\n', '\r']) {
+                return Err("Expected a single nonempty command".into());
+            }
+            Ok(value)
+        };
+        match parts.get(1).map(String::as_str) {
+            Some("add") if parts.len() >= 4 => {
+                let key = key(2)?;
+                let command = command(3)?;
+                self.modify_scope(|rules| rules.add_macro(MacroRule::new(&key, command)))?;
+                Ok(format!("macro {key} saved"))
+            }
+            Some("edit") if parts.len() >= 5 => {
+                let old = key(2)?;
+                let new = key(3)?;
+                let command = command(4)?;
+                let index = self.edit_macros().iter().position(|r| r.key == old)
+                    .ok_or_else(|| format!("No such macro at {} scope", self.scope))?;
+                if old != new && self.edit_macros().iter().any(|r| r.key == new) {
+                    return Err(format!("Macro {new} already exists at this scope"));
+                }
+                self.modify_scope(|rules| {
+                    rules.macros[index].key = new.clone();
+                    rules.macros[index].command = command;
+                })?;
+                Ok(format!("macro {new} saved"))
+            }
+            Some(action @ ("remove" | "enable" | "disable")) if parts.len() == 3 => {
+                let key = key(2)?;
+                let index = self.edit_macros().iter().position(|r| r.key == key)
+                    .ok_or_else(|| format!("No such macro at {} scope", self.scope))?;
+                self.modify_scope(|rules| match action {
+                    "remove" => { rules.remove_macro(&key); }
+                    _ => rules.macros[index].enabled = action == "enable",
+                })?;
+                Ok(format!("macro {key} {action}"))
+            }
+            Some("list") => Ok(self.effective_macros().iter()
+                .map(|(r, scope)| format!("{} = {} [{}]{}", r.key, r.command, scope,
+                    if r.enabled { "" } else { " (disabled)" }))
+                .collect::<Vec<_>>().join("\n")),
+            _ => Err("macro syntax: macro add <key> <command> | macro edit <key> <new-key> <command> | macro remove|enable|disable <key> | macro list".into()),
         }
     }
 
@@ -681,9 +777,16 @@ Ok(self.active.clone()) }
         let prev = self.registry.clone();
         let scope = self.scope_rules_mut();
         edit(scope);
-        if let Err(e) = scope
-            .trigger_set()
-            .map_err(|e| e.to_string())
+        let validation = scope.trigger_set().map(|_| ()).map_err(|e| e.to_string());
+        self.commit_registry(prev, validation)
+    }
+
+    fn commit_registry(
+        &mut self,
+        prev: AutomationRegistry,
+        validation: Result<(), String>,
+    ) -> Result<(), String> {
+        if let Err(e) = validation
             .and_then(|_| self.refresh_automation())
             .and_then(|_| {
                 fs::create_dir_all(&self.store.paths.root).map_err(|e| e.to_string())?;
@@ -700,6 +803,132 @@ Ok(self.active.clone()) }
             return Err(e);
         }
         Ok(())
+    }
+
+    /// Copy a visible rule or move an owned rule in one registry write.
+    pub fn transfer_rule(
+        &mut self,
+        kind: &str,
+        name: &str,
+        world: Option<&str>,
+        character: Option<&str>,
+        moving: bool,
+    ) -> Result<String, String> {
+        if character.is_some() && world.is_none() {
+            return Err("A character requires a world".into());
+        }
+        let worlds = self.store.load_worlds().map_err(|e| e.to_string())?;
+        if let Some(id) = world {
+            let profile = worlds
+                .iter()
+                .find(|w| w.id == id)
+                .ok_or("World unavailable")?;
+            if let Some(id) = character
+                && !profile.characters.iter().any(|c| c.id == id)
+            {
+                return Err("Character unavailable".into());
+            }
+        }
+        // Read the latest rules before editing, including changes made by other tabs.
+        self.reload_automation()?;
+        let editing = match self.scope.as_str() {
+            "global" => (None, None),
+            "world" => (self.world.as_deref(), None),
+            _ => (self.world.as_deref(), self.character.as_deref()),
+        };
+        enum Rule {
+            Alias(AliasRule),
+            Trigger(TriggerRule),
+            Macro(MacroRule),
+        }
+        let lookup = |rules: &crate::automation::AutomationRules| match kind {
+            "alias" => rules
+                .aliases
+                .iter()
+                .find(|r| r.name == name)
+                .cloned()
+                .map(Rule::Alias),
+            "trigger" => rules
+                .triggers
+                .iter()
+                .find(|r| r.name == name)
+                .cloned()
+                .map(Rule::Trigger),
+            "macro" => rules
+                .macros
+                .iter()
+                .find(|r| r.key == name)
+                .cloned()
+                .map(Rule::Macro),
+            _ => None,
+        };
+        // Resolve the visible rule using the same precedence as the rule lists.
+        let candidates = [
+            (self.world.as_deref(), self.character.as_deref()),
+            (self.world.as_deref(), None),
+            (None, None),
+        ];
+        let (source, rule) = candidates
+            .into_iter()
+            .find_map(|(w, c)| {
+                let rules = match (w, c) {
+                    (Some(w), Some(c)) => self.registry.characters.get(w)?.get(c)?,
+                    (Some(w), None) => self.registry.worlds.get(w)?,
+                    _ => &self.registry.global,
+                };
+                Some(((w, c), lookup(rules)?))
+            })
+            .ok_or("Rule unavailable in this scope")?;
+        if moving && source != editing {
+            return Err("Switch to the rule's original scope to move it".into());
+        }
+        if source == (world, character) {
+            return Err("Choose a different destination".into());
+        }
+        let mut next = self.registry.clone();
+        if moving {
+            let from = match source {
+                (None, _) => &mut next.global,
+                (Some(w), None) => next.world_mut(w),
+                (Some(w), Some(c)) => next.character_mut(w, c),
+            };
+            match &rule {
+                Rule::Alias(_) => {
+                    from.remove_alias(name);
+                }
+                Rule::Trigger(_) => {
+                    from.remove_trigger(name);
+                }
+                Rule::Macro(_) => {
+                    from.remove_macro(name);
+                }
+            }
+        }
+        let to = match (world, character) {
+            (None, _) => &mut next.global,
+            (Some(w), None) => next.world_mut(w),
+            (Some(w), Some(c)) => next.character_mut(w, c),
+        };
+        let collision = match &rule {
+            Rule::Alias(r) => to.aliases.iter().any(|v| v.name == r.name),
+            Rule::Trigger(r) => to.triggers.iter().any(|v| v.name == r.name),
+            Rule::Macro(r) => to.macros.iter().any(|v| v.key.eq_ignore_ascii_case(&r.key)),
+        };
+        if collision {
+            return Err("A rule with this name or key already exists at the destination".into());
+        }
+        match rule {
+            Rule::Alias(r) => to.add_alias(r),
+            Rule::Trigger(r) => to.add_trigger(r),
+            Rule::Macro(r) => to.add_macro(r),
+        }
+        let validation = to.trigger_set().map(|_| ()).map_err(|e| e.to_string());
+        let prev = std::mem::replace(&mut self.registry, next);
+        self.commit_registry(prev, validation)?;
+        Ok(format!(
+            "{kind} {name} {}",
+            if moving { "moved" } else { "copied" }
+        ))
     }
     fn scope_command(&mut self, p: &[String]) -> Result<String, String> {
         let scope = p.get(1).map(String::as_str).unwrap_or("");
@@ -1125,6 +1354,97 @@ mod tests {
     use super::*;
     use crate::config::{ConfigPaths, ConfigStore};
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn transfer_rules_preserves_properties_and_rejects_collisions() {
+        use crate::config::{CharacterProfile, WorldProfile};
+        let (mut global, root) = panes();
+        let mut world = WorldProfile::new("alpha", "Alpha", "localhost", 1);
+        world.characters.push(CharacterProfile {
+            id: "hero".into(),
+            name: "Hero".into(),
+            username: "Hero".into(),
+            credential_key: None,
+            auto_login: false,
+            login: Default::default(),
+            logging: None,
+        });
+        global.store.save_worlds(&[world]).unwrap();
+        global.command("alias add at attack $*").unwrap();
+        global.command("alias disable at").unwrap();
+        global
+            .command("trigger add alert literal danger bell")
+            .unwrap();
+        global.command("macro add f12 look").unwrap();
+        for (kind, name) in [("alias", "at"), ("trigger", "alert"), ("macro", "f12")] {
+            assert!(global.transfer_rule(kind, name, None, None, false).is_err());
+            global
+                .transfer_rule(kind, name, Some("alpha"), None, false)
+                .unwrap();
+            assert!(
+                global
+                    .transfer_rule(kind, name, Some("alpha"), None, true)
+                    .is_err()
+            );
+        }
+        let mut hero = Panes::new(&global.store, Some("alpha"), Some("hero")).unwrap();
+        for (kind, name) in [("alias", "at"), ("trigger", "alert"), ("macro", "f12")] {
+            // Inherited rules can be copied, and require their original scope to move.
+            assert!(
+                hero.transfer_rule(kind, name, Some("alpha"), Some("hero"), true)
+                    .is_err()
+            );
+            hero.transfer_rule(kind, name, Some("alpha"), Some("hero"), false)
+                .unwrap();
+            hero.transfer_rule(kind, name, None, None, true)
+                .unwrap_err();
+        }
+        assert!(!hero.edit_aliases()[0].enabled);
+        assert_eq!(hero.edit_triggers()[0].actions.len(), 1);
+        assert_eq!(hero.edit_macros()[0].command, "look");
+        hero.transfer_rule("macro", "f12", Some("alpha"), None, true)
+            .unwrap_err();
+        // Move to an empty destination after removing the world copy.
+        let mut world = Panes::new(&global.store, Some("alpha"), None).unwrap();
+        world.command("macro remove f12").unwrap();
+        hero.transfer_rule("macro", "f12", Some("alpha"), None, true)
+            .unwrap();
+        assert!(hero.edit_macros().is_empty());
+        world.reload_automation().unwrap();
+        assert_eq!(world.edit_macros()[0].command, "look");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn macros_persist_and_inherit_by_key() {
+        let (mut global, root) = panes();
+        global.command("macro add F12 look").unwrap();
+        assert!(global.command("macro add invalid look").is_err());
+        let mut world = Panes::new(&global.store, Some("world"), None).unwrap();
+        assert_eq!(world.macro_command_for_key("f12").as_deref(), Some("look"));
+        world.command("macro add f12 inventory").unwrap();
+        let mut character = Panes::new(&global.store, Some("world"), Some("hero")).unwrap();
+        assert_eq!(
+            character.macro_command_for_key("F12").as_deref(),
+            Some("inventory")
+        );
+        character.command("macro add f12 score").unwrap();
+        character.command("macro disable f12").unwrap();
+        character.reload_automation().unwrap();
+        assert!(character.macro_command_for_key("f12").is_none());
+        character.command("macro enable f12").unwrap();
+        character.command("macro edit f12 alt-k look").unwrap();
+        assert_eq!(
+            character.macro_command_for_key("alt-k").as_deref(),
+            Some("look")
+        );
+        character.command("macro remove alt-k").unwrap();
+        assert_eq!(
+            character.macro_command_for_key("f12").as_deref(),
+            Some("inventory")
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn transcript_uses_trigger_colors_and_restores_server_style() {

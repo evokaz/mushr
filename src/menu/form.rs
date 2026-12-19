@@ -35,6 +35,7 @@ pub(super) struct Form {
     settings: Option<settings_edit::SettingsEdit>,
     loaded_target: Option<String>,
     alias_original: Option<String>,
+    macro_original: Option<String>,
     trigger_picker: Option<trigger_picker::TriggerPicker>,
 }
 
@@ -74,6 +75,14 @@ impl Form {
         form.alias_original = Some(rule.name.clone());
         form.fields[0].1.set_text(&rule.name);
         form.fields[1].1.set_text(&rule.template);
+        form
+    }
+
+    pub(super) fn for_macro(rule: &mushr::automation::MacroRule) -> Self {
+        let mut form = Self::new("macro add <key> <command>");
+        form.fields[0].1.set_text(&rule.key);
+        form.fields[1].1.set_text(&rule.command);
+        form.macro_original = Some(rule.key.clone());
         form
     }
 
@@ -118,6 +127,7 @@ impl Form {
             settings: None,
             loaded_target: None,
             alias_original: None,
+            macro_original: None,
             trigger_picker: None,
         };
         if template.starts_with("world add ") {
@@ -161,9 +171,8 @@ impl Form {
         } else if template.starts_with("input width ") {
             Some(app.input_width.to_string())
         } else {
-            app.sessions
-                .get(app.active)
-                .and_then(|s| pane_edit::initial(template, &s.panes))
+            app.rule_panes()
+                .and_then(|p| pane_edit::initial(template, p))
         };
         if let Some(value) = value {
             form.fields[0].1.set_text(value);
@@ -274,6 +283,8 @@ impl Form {
     fn default_hint(&self) -> &'static str {
         if self.template.starts_with("alias add ") {
             " Example   Name: at   Template: attack $*   ($1 = first argument)"
+        } else if self.template.starts_with("macro add ") {
+            " Try alt-g or F12. The macro overrides that shortcut while playing."
         } else if self.template.starts_with("trigger add ") {
             match self.focus {
                 0 => " Name this trigger. Reusing a name replaces the rule in this scope.",
@@ -643,8 +654,13 @@ impl App {
     }
 
     pub(super) fn form_key(&mut self, key: Key, height: usize) -> Result<()> {
-        let panes = self.sessions.get(self.active).map(|s| &s.panes);
         let o = self.overlay.as_mut().unwrap();
+        let panes = o
+            .back
+            .as_deref()
+            .and_then(Overlay::rule_target)
+            .map(|r| &r.panes)
+            .or_else(|| self.sessions.get(self.active).map(|s| &s.panes));
         let form = o.fields.as_mut().unwrap();
         if let Some(picker) = &mut form.trigger_picker {
             match picker.key(key) {
@@ -750,7 +766,17 @@ impl App {
                 values[9..].fill("");
             }
         }
-        let command = if let Some(original) = &form.alias_original {
+        let command = if let Some(original) = &form.macro_original {
+            if values.len() != 2 || values[0].trim().is_empty() || values[1].trim().is_empty() {
+                return Err("Key and command are required".into());
+            }
+            format!(
+                "macro edit {} {} {}",
+                quoted(original),
+                quoted(values[0]),
+                quoted(values[1])
+            )
+        } else if let Some(original) = &form.alias_original {
             if values.len() != 2 || values[0].trim().is_empty() || values[1].trim().is_empty() {
                 return Err("Name and template are required".into());
             }

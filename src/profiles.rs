@@ -183,19 +183,19 @@ pub fn character_names(world: &WorldProfile) -> Vec<String> {
         .collect()
 }
 
+pub fn character_branch(name: &str, last: bool) -> String {
+    let branch = if last { "└─" } else { "├─" };
+    format!("  {branch} {name}")
+}
+
 /// Tree labels and stable world and character IDs for each selectable row.
 pub fn world_tree(worlds: &[WorldProfile]) -> Vec<(String, &str, Option<&str>)> {
     let mut rows = Vec::new();
     for (world, name) in worlds.iter().zip(world_names(worlds)) {
         rows.push((name, world.id.as_str(), None));
         for (i, character) in character_names(world).into_iter().enumerate() {
-            let branch = if i + 1 == world.characters.len() {
-                "└─"
-            } else {
-                "├─"
-            };
             rows.push((
-                format!("  {branch} {character}"),
+                character_branch(&character, i + 1 == world.characters.len()),
                 world.id.as_str(),
                 Some(world.characters[i].id.as_str()),
             ));

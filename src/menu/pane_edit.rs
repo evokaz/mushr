@@ -18,6 +18,9 @@ pub(super) fn initial(template: &str, panes: &Panes) -> Option<String> {
 
 pub(crate) fn requires_rule(template: &str) -> bool {
     template == "alias remove <name>"
+        || (template.starts_with("macro ")
+            && !template.starts_with("macro add ")
+            && template.contains("<key>"))
         || (template.starts_with("trigger ")
             && !template.starts_with("trigger add ")
             && !template.starts_with("trigger preview ")
@@ -25,6 +28,9 @@ pub(crate) fn requires_rule(template: &str) -> bool {
 }
 
 pub(crate) fn targets(template: &str, panes: &Panes) -> Vec<String> {
+    if template.starts_with("macro ") && requires_rule(template) {
+        return panes.edit_macros().iter().map(|m| m.key.clone()).collect();
+    }
     if template == "alias remove <name>" {
         return panes
             .edit_aliases()

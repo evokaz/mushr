@@ -320,6 +320,21 @@ mod tests {
     use mushr::automation::parse_command;
 
     #[test]
+    fn macro_form_preserves_command_and_key() {
+        let command = command(
+            "macro add <key> <command>",
+            &["alt-g", "say \"hello there\""],
+        )
+        .unwrap();
+        assert_eq!(
+            parse_command(&command).unwrap(),
+            ["macro", "add", "alt-g", "say \"hello there\""]
+        );
+        assert!(super::command("macro add <key> <command>", &["", "look"]).is_err());
+        assert!(super::command("macro add <key> <command>", &["F1", ""]).is_err());
+    }
+
+    #[test]
     fn registry_forms_have_fields() {
         for (_, template) in crate::profiles::MENU
             .iter()

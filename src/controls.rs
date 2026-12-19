@@ -607,7 +607,7 @@ fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
         .windows(needle.len())
         .position(|window| window == needle)
 }
-fn normalize_key(key: &str) -> Result<String, String> {
+pub fn normalize_key(key: &str) -> Result<String, String> {
     let key = key.to_ascii_lowercase();
     if valid_key_name(&key) {
         Ok(key)

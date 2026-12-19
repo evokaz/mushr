@@ -1,4 +1,4 @@
-//! User-facing command aliases and output triggers.
+//! User-facing command aliases, keyboard macros and output triggers.
 //!
 //! The module deliberately keeps automation independent from the renderer and
 //! network code. The application can evaluate an alias before sending a
@@ -8,6 +8,25 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt;
+
+/// A keyboard shortcut that sends a command after alias expansion.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct MacroRule {
+    pub key: String,
+    pub command: String,
+    #[serde(default = "default_enabled")]
+    pub enabled: bool,
+}
+
+impl MacroRule {
+    pub fn new(key: impl Into<String>, command: impl Into<String>) -> Self {
+        Self {
+            key: key.into(),
+            command: command.into(),
+            enabled: true,
+        }
+    }
+}
 
 /// A command alias. `template` may contain `$1` through `$9`, `$rest`, or `$*`.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -398,10 +417,12 @@ impl TriggerSet {
     }
 }
 
-/// A serializable group of aliases and triggers at one inheritance level.
+/// A serializable group of aliases, macros and triggers at one inheritance level.
 /// Rules with the same name replace earlier rules when inherited.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct AutomationRules {
+    #[serde(default)]
+    pub macros: Vec<MacroRule>,
     #[serde(default)]
     pub aliases: Vec<AliasRule>,
     #[serde(default)]
@@ -409,6 +430,21 @@ pub struct AutomationRules {
 }
 
 impl AutomationRules {
+    pub fn add_macro(&mut self, rule: MacroRule) {
+        if let Some(existing) = self.macros.iter_mut().find(|r| r.key == rule.key) {
+            *existing = rule;
+        } else {
+            self.macros.push(rule);
+        }
+    }
+
+    pub fn remove_macro(&mut self, key: &str) -> Option<MacroRule> {
+        self.macros
+            .iter()
+            .position(|r| r.key == key)
+            .map(|i| self.macros.remove(i))
+    }
+
     pub fn add_alias(&mut self, rule: AliasRule) {
         if let Some(existing) = self.aliases.iter_mut().find(|r| r.name == rule.name) {
             *existing = rule;
@@ -527,6 +563,9 @@ impl AutomationRegistry {
 }
 
 fn merge_rules(target: &mut AutomationRules, source: &AutomationRules) {
+    for rule in &source.macros {
+        target.add_macro(rule.clone());
+    }
     for rule in &source.aliases {
         target.add_alias(rule.clone());
     }

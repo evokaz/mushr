@@ -24,6 +24,9 @@ const EXTRA: &[Entry] = &[
     ("Connections", "connections"),
     ("Panes", "panes"),
     ("Automation", "automation"),
+    ("Remove macro", "macro remove <key>"),
+    ("Enable macro", "macro enable <key>"),
+    ("Disable macro", "macro disable <key>"),
     ("Remove alias", "alias remove <name>"),
     ("Enable trigger", "trigger enable <name>"),
     ("Disable trigger", "trigger disable <name>"),
@@ -500,7 +503,13 @@ impl App {
                 }
             }
             _ => {
-                if panes::MENU.contains(&(label, template)) || automation_command(template) {
+                if args.is_empty()
+                    && (command == "scope"
+                        || (automation_command(template) && self.rule_panes().is_none()))
+                {
+                    return self.choose(Choice::Form(label, template));
+                }
+                if panes::MENU.contains(&(label, template)) && !automation_command(template) {
                     self.current()?;
                 }
                 if !template.contains('<') {

@@ -16,6 +16,15 @@ When you quit and start mushr again without an address, it [reopens your tabs](d
 2. Use Tab or Up and Down to move between fields. Left and Right cycle through choices. A question mark marks an optional field. Press Enter on **Confirm** or click it.
 3. Open **F3** again and choose the saved world. For automatic login, follow the [profile guide](docs/profiles.md). Saved passwords are plaintext in a separate private file. Anyone who can read the file or a backup can read the passwords.
 
+## Set up automation
+
+Open **F2 → Automation** and choose **Add trigger**, **Add alias** or
+**Add macro**. While offline, select the saved world, character or Global
+scope when prompted. While connected, use **Rule scope** to edit another
+world or character without switching connections. See [automation and rule inheritance](docs/panes.md).
+In **List triggers**, **List aliases** or **List macros**, press **c** to copy
+or **m** to move a rule to another world, character or Global using the tree.
+
 ## While connected
 
 - **F4** searches commands you’ve sent to this world. With enough space, the list opens in the lower half of the main pane so you can still see incoming messages. Type to filter, use Up and Down to select a command, then press Enter to edit it or F4 again to dismiss the list.
@@ -42,7 +51,7 @@ In normal input, a leading slash reserves the line for mushr. Type `//who` to se
 ## Reference
 
 - [Worlds, characters, transcripts and persistent history](docs/profiles.md)
-- [Panes, triggers, aliases and rule inheritance](docs/panes.md)
+- [Panes, triggers, aliases, macros and rule inheritance](docs/panes.md)
 - [Keyboard shortcuts and mouse controls](docs/controls.md)
 
 Telnet negotiation includes NAWS, TTYPE, ECHO, SGA, GA and EOR handling. GMCP provides room and vitals information on compatible worlds. MCCP2 decompresses incoming traffic. Configure GMCP and MCCP2 in **Worlds → Add world** or in the selected world’s edit form. Changes apply to new connections. The `/protocols` command also remains available.

@@ -1,11 +1,21 @@
 # Panes and automation
 
-Connect to a world, then use F2 → Automation. Choose **Rule scope** to edit
-`global`, `world` or `character` rules. The starting scope is the most specific
-one available. A character rule overrides a same-name world rule, which
+Use F2 → Automation to manage rules while connected or offline. While offline,
+choose **Add alias**, **Add trigger** or **Add macro**, then select a saved
+world, a character or Global when prompted.
+
+While connected, Automation defaults to the current session’s scope. To work
+on another profile, open **F2 → Automation → Rule scope** or type `/scope`.
+Select a world to edit shared rules, a character beneath it for individual
+rules, or **Global** for every world. Use **Add** to create a rule or open
+the corresponding **List** and press Enter on a rule to edit it. The selected
+target remains in effect in that menu until you return to the tree with Esc.
+Your connection stays open, and saved changes apply to all affected sessions.
+
+A character rule overrides a same-name world rule, which
 overrides a global rule. Adding a rule again replaces it.
 
-Lists and previews use the rules in effect for the connection. To change
+Lists and previews use the rules in effect for the selected scope. To change
 or remove an inherited rule, choose its original scope first. Use Left and
 Right in the Name field to select a saved rule. Move to **Confirm** with
 Tab or Enter and press Enter to apply the change.
@@ -15,16 +25,44 @@ In **Add alias**, enter `at` for Name and `attack $*` for Template.
 Use `$1` through `$9` for quoted or single-word arguments and `$rest` for all
 arguments after the first. Expansion runs once.
 
-In **List aliases** and **List triggers**, use Up and Down to select a rule.
+## Keyboard macros
+
+Use **F2 → Automation → Add macro** to bind a key to a command. Select the
+world or character when prompted, then enter the key and command. The binding
+is saved for that scope and is available when you connect to it. Global macros
+apply across worlds. A character binding overrides a world binding on the same
+key, and a world binding overrides a global binding.
+
+For example, bind `alt-g` to `get all`. Pressing the key while connected
+expands aliases and sends the command without changing your draft.
+Macros take precedence over shortcuts while playing. They are inactive in
+menus, copy mode and password prompts. You can also use
+`/macro add alt-g "get all"` in the selected scope and
+`/macro list` to inspect bindings.
+
+## Editing rules
+
+In **List aliases**, **List triggers** and **List macros**, use Up and Down to select a rule.
 Editing a disabled alias keeps it disabled.
 
 | Key | Action |
 | --- | --- |
 | Enter | Edit the selected rule |
+| c | Copy the selected rule to another scope |
+| m | Move the selected rule to another scope |
 | Delete | Delete it immediately |
 | d | Disable it |
 | e | Enable it |
 | Shift+Up / Shift+Down | Move a trigger earlier or later in the matching order |
+
+To copy or move a rule, press **c** or **m** in any of the three lists, then
+select a world, a character beneath it, or Global in the tree. Press Enter to
+apply the transfer or Esc to cancel. A copy leaves the source rule in place.
+A move removes it after saving the destination. Transfers to the same scope
+or to a scope that already has a rule with the same name or macro key are
+rejected. To edit an inherited rule, select its original scope using
+**Rule scope** first. You can copy an inherited rule directly from the list.
+To move it, first select the scope that owns it.
 
 Only triggers have priorities. Higher priorities run first. Ties are resolved by trigger name.
 

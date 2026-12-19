@@ -1,8 +1,11 @@
 use super::*;
 mod fields;
 mod form;
+mod macros;
 #[cfg(test)]
 mod navigation_tests;
+mod rule_target;
+use rule_target::TargetAction;
 mod shortcuts;
 mod slash;
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -19,6 +22,8 @@ enum Choice {
     ConfirmReset,
     Trigger(String),
     Alias(String),
+    Macro(String),
+    RuleTarget(String, Option<String>, Option<String>, Box<TargetAction>),
     Menu(&'static str),
     Action(String),
     WorldEntry(String, Option<String>),
@@ -34,8 +39,8 @@ enum Choice {
     Back,
 }
 type Items = Vec<(String, Choice)>;
-const RESET_WARNING: &str = "All worlds, characters, passwords, triggers, aliases, settings and saved history will be deleted. Connections will close.";
-const IMPORT_WARNING: &str = "Import replaces all current worlds, characters, passwords, triggers, aliases and settings. Saved history will be deleted and connections will close. Only import a trusted backup.";
+const RESET_WARNING: &str = "All worlds, characters, passwords, triggers, aliases, macros, settings and saved history will be deleted. Connections will close.";
+const IMPORT_WARNING: &str = "Import replaces all current worlds, characters, passwords, triggers, aliases, macros and settings. Saved history will be deleted and connections will close. Only import a trusted backup.";
 const EXPORT_WARNING: &str = "Backup includes plaintext passwords. Keep it private.";
 fn wrapped_notice(text: &str, width: usize) -> Vec<String> {
     let width = width.max(2);
@@ -86,6 +91,7 @@ pub(super) struct Overlay {
     shortcuts: Option<shortcuts::Editor>,
     backup_path: Option<BackupAction>,
     warning: Option<&'static str>,
+    rules: Option<Box<rule_target::RuleTargetContext>>,
     back: Option<Box<Self>>,
 }
 fn clip(text: &str, width: usize) -> String {
@@ -151,16 +157,22 @@ impl App {
             && h >= 6
             && start + wrapped_notice(warning, w.saturating_sub(2)).len() <= h.saturating_sub(2)
     }
-    fn reload_other_automation(&mut self, active: usize) {
+    fn reload_other_automation(&mut self) {
+        // A separate editor may change rules inherited by the active session too.
+        let separate_editor = self
+            .overlay
+            .as_ref()
+            .and_then(Overlay::rule_target)
+            .is_some();
         for (i, session) in self.sessions.iter_mut().enumerate() {
-            if i != active {
+            if separate_editor || i != self.active {
                 let _ = session.panes.reload_automation();
             }
         }
     }
 
     fn show_aliases(&mut self, selected: Option<&str>) -> Result<()> {
-        let panes = &mut self.current()?.panes;
+        let panes = self.rule_panes_mut()?;
         panes.reload_automation()?;
         let mut items: Items = panes
             .effective_aliases()
@@ -187,13 +199,13 @@ impl App {
         if self
             .overlay
             .as_ref()
-            .is_some_and(|o| o.title == "Aliases for this connection")
+            .is_some_and(|o| o.title == "Aliases for this scope")
         {
             previous = self.overlay.as_ref().unwrap().index;
             let old = self.overlay.take().unwrap();
             self.overlay = old.back.map(|p| *p);
         }
-        self.overlay("Aliases for this connection", items);
+        self.overlay("Aliases for this scope", items);
         let page = self.overlay.as_mut().unwrap();
         page.index = selected
             .and_then(|name| {
@@ -206,11 +218,7 @@ impl App {
     }
 
     fn require_alias_scope(&self, name: &str) -> Result<()> {
-        let panes = &self
-            .sessions
-            .get(self.active)
-            .ok_or("Connect to a world to manage automation")?
-            .panes;
+        let panes = self.rule_panes().ok_or("Choose a rule scope")?;
         if let Some((_, origin)) = panes
             .effective_aliases()
             .iter()
@@ -225,8 +233,7 @@ impl App {
     fn edit_alias(&mut self, name: &str) -> Result<()> {
         self.require_alias_scope(name)?;
         let rule = self
-            .current()?
-            .panes
+            .rule_panes_mut()?
             .edit_aliases()
             .iter()
             .find(|r| r.name == name)
@@ -238,7 +245,7 @@ impl App {
     }
 
     fn show_triggers(&mut self, selected: Option<&str>) -> Result<()> {
-        let panes = &mut self.current()?.panes;
+        let panes = self.rule_panes_mut()?;
         panes.reload_automation()?;
         let rules = panes.effective_triggers();
         let mut items: Items = rules
@@ -270,13 +277,13 @@ impl App {
         if self
             .overlay
             .as_ref()
-            .is_some_and(|o| o.title == "Triggers for this connection")
+            .is_some_and(|o| o.title == "Triggers for this scope")
         {
             previous = self.overlay.as_ref().unwrap().index;
             let old = self.overlay.take().unwrap();
             self.overlay = old.back.map(|p| *p);
         }
-        self.overlay("Triggers for this connection", items);
+        self.overlay("Triggers for this scope", items);
         let page = self.overlay.as_mut().unwrap();
         page.index = selected
             .and_then(|name| {
@@ -291,8 +298,7 @@ impl App {
     fn edit_trigger(&mut self, name: &str) -> Result<()> {
         self.require_trigger_scope(name)?;
         let rule = self
-            .current()?
-            .panes
+            .rule_panes_mut()?
             .edit_triggers()
             .iter()
             .find(|r| r.name == name)
@@ -306,7 +312,7 @@ impl App {
     }
 
     fn require_trigger_scope(&mut self, name: &str) -> Result<()> {
-        let panes = &self.current()?.panes;
+        let panes = self.rule_panes_mut()?;
         if let Some((_, origin)) = panes
             .effective_triggers()
             .iter()
@@ -338,6 +344,7 @@ impl App {
             shortcuts: None,
             backup_path: None,
             warning: None,
+            rules: None,
             back: self.overlay.take().map(Box::new),
         })
     }
@@ -489,7 +496,53 @@ impl App {
 
     fn choose(&mut self, c: Choice) -> Result<()> {
         use Choice::*;
+        if matches!(&c, Form(_, t) if t.starts_with("scope ")) {
+            // Reuse the parent picker, preserving its selection and back stack.
+            if self
+                .overlay
+                .as_ref()
+                .and_then(|o| o.back.as_ref())
+                .is_some_and(|o| o.rules.is_some())
+            {
+                return self.choose(Back);
+            }
+            return self.pick_rule_target(TargetAction::Open(c));
+        }
+        if let Form(_, template) | Run(template, _) = &c
+            && automation_command(template)
+            && self.rule_panes().is_none()
+        {
+            return self.pick_rule_target(TargetAction::Open(c));
+        }
         match c {
+            RuleTarget(label, world, character, action) => {
+                let next = match *action {
+                    TargetAction::Open(next) => next,
+                    TargetAction::Transfer { kind, name, moving } => {
+                        let message = self.rule_panes_mut()?.transfer_rule(
+                            kind.command(),
+                            &name,
+                            world.as_deref(),
+                            character.as_deref(),
+                            moving,
+                        )?;
+                        self.reload_other_automation();
+                        self.choose(Back)?;
+                        kind.refresh(self, &name)?;
+                        self.notice = format!("{message} · {label}");
+                        return Ok(());
+                    }
+                };
+                let panes = Panes::new(&self.store, world.as_deref(), character.as_deref())?;
+                self.overlay.as_mut().unwrap().rules =
+                    Some(Box::new(rule_target::RuleTargetContext { panes, label }));
+                if matches!(&next, Form(_, t) | Run(t, _) if t.starts_with("scope ")) {
+                    self.menu("Automation");
+                } else {
+                    self.choose(next)?;
+                }
+            }
+            Macro(key) => self.edit_macro(&key)?,
             BackupPath(operation) => {
                 self.overlay(
                     if operation == BackupAction::Import {
@@ -611,17 +664,15 @@ impl App {
             }
             Form(label, cmd) => {
                 if automation_command(cmd) {
-                    let panes = &mut self
-                        .sessions
-                        .get_mut(self.active)
-                        .ok_or("Connect to a world to manage automation")?
-                        .panes;
+                    let panes = self.rule_panes_mut()?;
                     if form::requires_rule(cmd) {
                         panes.reload_automation()?;
                     }
                     if form::requires_rule(cmd) && form::rule_targets(cmd, panes).is_empty() {
                         let kind = if cmd.starts_with("alias ") {
                             "aliases"
+                        } else if cmd.starts_with("macro ") {
+                            "macros"
                         } else {
                             "triggers"
                         };
@@ -712,6 +763,13 @@ impl App {
             }
             SaveCharacter(command) => self.save_character_form(&command)?,
             Run(group, cmd) => {
+                if group == "macro list" {
+                    return self.show_macros(None);
+                }
+                let editing_macro = self
+                    .overlay
+                    .as_ref()
+                    .is_some_and(|o| o.title == "Edit macro");
                 if group == "alias list" {
                     return self.show_aliases(None);
                 }
@@ -742,11 +800,24 @@ impl App {
                 } else if profiles::MENU.iter().any(|&(_, t)| group == t) {
                     profiles::manage(&self.store, &cmd)?
                 } else {
-                    let active = self.active;
-                    let msg = self.current()?.panes.command(&cmd)?;
-                    self.reload_other_automation(active);
+                    let msg = if automation_command(group) {
+                        self.rule_panes_mut()?.command(&cmd)?
+                    } else {
+                        self.current()?.panes.command(&cmd)?
+                    };
+                    self.reload_other_automation();
                     msg
                 };
+                if editing_macro {
+                    if let Some(page) = self.overlay.take() {
+                        self.overlay = page.back.map(|p| *p);
+                    }
+                    let selected =
+                        mushr::automation::parse_command(&cmd).map_err(|e| e.to_string())?;
+                    self.show_macros(selected.get(3).map(String::as_str))?;
+                    self.notice = msg;
+                    return Ok(());
+                }
                 if editing_alias {
                     if let Some(page) = self.overlay.take() {
                         self.overlay = page.back.map(|p| *p);
@@ -1006,6 +1077,17 @@ impl App {
         if self.overlay.as_ref().is_some_and(|o| o.shortcuts.is_some()) {
             return self.shortcut_key(key);
         }
+        if self.overlay.is_none()
+            && let Key::Shortcut(token) = &key
+            && let Some(session) = self.sessions.get_mut(self.active)
+            && session.connected
+            && !session.sensitive()
+            && !session.panes.copying()
+            && let Some(command) = session.panes.macro_command_for_key(token)
+        {
+            let expanded = session.panes.expand(&command)?;
+            return session.send(&expanded);
+        }
         let key = match key {
             Key::Shortcut(token) => match self.controls.binding(&token) {
                 Some(action) => Key::Action(action.into()),
@@ -1230,72 +1312,8 @@ impl App {
         if self.overlay.as_ref().is_some_and(|o| o.fields.is_some()) {
             return self.form_key(key, h);
         }
-        let alias = self
-            .overlay
-            .as_ref()
-            .and_then(|o| match o.items.get(o.index) {
-                Some((_, Choice::Alias(name))) => Some(name.clone()),
-                _ => None,
-            });
-        if let Some(name) = alias {
-            let command = match &key {
-                Key::Action(a) if a == "delete" => Some("remove"),
-                Key::Text('d') => Some("disable"),
-                Key::Text('e') => Some("enable"),
-                _ => None,
-            };
-            if let Some(command) = command {
-                self.require_alias_scope(&name)?;
-                let active = self.active;
-                let msg = self
-                    .current()?
-                    .panes
-                    .command(&format!("alias {command} {}", quoted(&name)))?;
-                self.reload_other_automation(active);
-                self.show_aliases(Some(&name))?;
-                self.notice = msg;
-                return Ok(());
-            }
-        }
-        let trigger = self
-            .overlay
-            .as_ref()
-            .and_then(|o| match o.items.get(o.index) {
-                Some((_, Choice::Trigger(name))) => Some(name.clone()),
-                _ => None,
-            });
-        if let Some(name) = trigger {
-            let command = match &key {
-                Key::Action(a) if a == "delete" => Some("remove"),
-                Key::Text('d') => Some("disable"),
-                Key::Text('e') => Some("enable"),
-                _ => None,
-            };
-            if let Some(command) = command {
-                self.require_trigger_scope(&name)?;
-                let active = self.active;
-                let quoted = quoted(&name);
-                let msg = self
-                    .current()?
-                    .panes
-                    .command(&format!("trigger {command} {quoted}"))?;
-                self.reload_other_automation(active);
-                self.show_triggers(Some(&name))?;
-                self.notice = msg;
-                return Ok(());
-            }
-            if let Key::Action(a) = &key
-                && matches!(a.as_str(), "shift-up" | "shift-down")
-            {
-                self.require_trigger_scope(&name)?;
-                let active = self.active;
-                self.current()?
-                    .panes
-                    .move_trigger_priority(&name, a == "shift-up")?;
-                self.reload_other_automation(active);
-                self.show_triggers(Some(&name))?;
-                return Ok(());
-            }
+        if self.rule_list_key(&key)? {
+            return Ok(());
         }
         if (matches!(&key, Key::Text('e')) || matches!(&key, Key::Action(a) if a == "delete"))
             && let Some(o) = &self.overlay
@@ -1453,7 +1471,7 @@ fn dashboard_category(o: &Overlay) -> usize {
 fn automation_command(template: &str) -> bool {
     matches!(
         template.split_whitespace().next(),
-        Some("scope" | "alias" | "trigger")
+        Some("scope" | "alias" | "trigger" | "macro")
     )
 }
 
@@ -1479,6 +1497,7 @@ fn dashboard_group(category: &str, label: &str, choice: &Choice) -> &'static str
         }
         "Automation" => match choice {
             Choice::Form(_, cmd) if cmd.starts_with("alias ") => "Aliases · outgoing commands",
+            Choice::Form(_, cmd) if cmd.starts_with("macro ") => "Macros · keyboard commands",
             Choice::Form(_, cmd) if cmd.starts_with("trigger ") => "Triggers · incoming text",
             _ => "Rules",
         },
@@ -1879,10 +1898,13 @@ impl App {
                 self.draw_dashboard(o, &mut rows, &accent);
                 status = if o.title == "Automation" {
                     self.sessions.get(self.active).map_or_else(
-                        || " Connect to a world to manage automation".into(),
+                        || {
+                            " Choose an action, then select a world, character or global rules"
+                                .into()
+                        },
                         |s| {
                             format!(
-                                " Editing {} rules · Lists and previews include inherited rules",
+                                " Editing {} rules · Rule scope selects another world or character",
                                 s.panes.edit_scope()
                             )
                         },
@@ -1959,6 +1981,13 @@ impl App {
                     status = if o.title == "Worlds" && self.sessions.is_empty() && o.back.is_none()
                     {
                         format!("/commands  Search commands     {}", hints())
+                    } else if let Some((_, Choice::RuleTarget(label, _, _, action))) =
+                        o.items.get(o.index)
+                    {
+                        match action.as_ref() {
+                            TargetAction::Transfer { moving, .. } => format!(" {} to {label}", if *moving { "Move" } else { "Copy" }),
+                            TargetAction::Open(_) => "Choose a world for all its characters, or a character for individual rules".into(),
+                        }
                     } else if matches!(o.items.get(o.index), Some((_, Choice::WorldEntry(..)))) {
                         "Enter Connect / Switch · e Edit · Del Delete".into()
                     } else if o.history {
@@ -1980,10 +2009,16 @@ impl App {
                     if let Some(warning) = o.warning {
                         draw_warning(&mut rows, w, o.items.len() + 3, warning);
                     }
-                    let hint = if matches!(o.items.get(o.index), Some((_, Choice::Alias(_)))) {
-                        " Enter Edit · Del Delete · d Disable · e Enable"
+                    let hint = if matches!(
+                        o.items.get(o.index),
+                        Some((_, Choice::Alias(_) | Choice::Macro(_)))
+                    ) {
+                        " Enter Edit · c Copy · m Move · Del Delete · d Disable · e Enable"
                     } else if matches!(o.items.get(o.index), Some((_, Choice::Trigger(_)))) {
-                        " Enter Edit · Del Delete · d Disable · e Enable · Shift ↑ ↓ Priority"
+                        " Enter Edit · c Copy · m Move · Del Delete · d/e Off/On · Shift ↑↓ Priority"
+                    } else if matches!(o.items.get(o.index), Some((_, Choice::RuleTarget(_, _, _, action))) if matches!(action.as_ref(), TargetAction::Transfer { .. }))
+                    {
+                        " ↑ ↓ Navigate · Enter Confirm destination · Esc Cancel"
                     } else if matches!(o.items.get(o.index), Some((_, Choice::WorldEntry(..)))) {
                         "  Enter  Connect / Switch    e  Edit    Del  Delete    Esc  Back"
                     } else {
@@ -2078,6 +2113,16 @@ impl App {
                 rows[start + i] = line;
             }
             cursor = Some((col, start + row))
+        }
+        if let Some(o) = self.overlay.as_ref()
+            && o.rules.is_none()
+            && let Some(target) = o.rule_target()
+        {
+            status = if o.title == "Automation" {
+                format!(" Editing rules for {}", target.label)
+            } else {
+                format!(" {} · {}", target.label, status.trim())
+            };
         }
         if !self.notice.is_empty() {
             status = self.notice.clone()
@@ -2479,7 +2524,7 @@ mod tests {
     }
 
     #[test]
-    fn automation_groups_are_contiguous_and_offline_forms_explain_connection_requirement() {
+    fn automation_groups_are_contiguous_and_offline_forms_offer_targets() {
         let (mut app, _rx, root) = test_app();
         app.menu("Automation");
         let page = app.overlay.as_ref().unwrap();
@@ -2492,7 +2537,8 @@ mod tests {
             [
                 "Rules",
                 "Aliases · outgoing commands",
-                "Triggers · incoming text"
+                "Triggers · incoming text",
+                "Macros · keyboard commands"
             ]
         );
         let add = page
@@ -2502,7 +2548,12 @@ mod tests {
             .unwrap()
             .1
             .clone();
-        assert!(app.choose(add).unwrap_err().contains("Connect to a world"));
+        app.choose(add).unwrap();
+        assert!(matches!(
+            app.overlay.as_ref().unwrap().items[0].1,
+            Choice::RuleTarget(_, None, None, _)
+        ));
+        app.choose(Choice::Back).unwrap();
         assert_eq!(app.overlay.unwrap().title, "Automation");
         std::fs::remove_dir_all(root).unwrap();
     }

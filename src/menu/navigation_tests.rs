@@ -756,3 +756,287 @@ fn tab_suggests_a_json_backup_without_replacing_a_typed_path() {
     );
     let _ = std::fs::remove_dir_all(root);
 }
+
+fn select_rule_target(app: &mut App, world: Option<&str>, character: Option<&str>) {
+    let choice = app
+        .overlay
+        .as_ref()
+        .unwrap()
+        .items
+        .iter()
+        .find_map(|(_, choice)| match choice {
+            Choice::RuleTarget(_, w, c, _)
+                if w.as_deref() == world && c.as_deref() == character =>
+            {
+                Some(choice.clone())
+            }
+            _ => None,
+        })
+        .expect("target in tree");
+    app.choose(choice).unwrap();
+}
+
+#[test]
+fn offline_automation_saves_only_to_the_chosen_profile() {
+    let (mut app, _rx, root) = test_app();
+    for command in [
+        "world add alpha Alpha localhost 1",
+        "character add alpha hero Hero hero",
+        "world add beta Beta localhost 2",
+    ] {
+        profiles::manage(&app.store, command).unwrap();
+    }
+    app.menu("Automation");
+    for (action_name, character, values) in [
+        ("Add alias", None, ["at", "attack $*"]),
+        ("Add macro", Some("hero"), ["alt-g", "at guard"]),
+    ] {
+        open_form(&mut app, action_name);
+        select_rule_target(&mut app, Some("alpha"), character);
+        for value in values {
+            app.key(Key::Paste(value.into())).unwrap();
+            app.key(action("tab")).unwrap();
+        }
+        app.key(action("enter")).unwrap();
+        assert_eq!(app.overlay.as_ref().unwrap().title, "Automation");
+    }
+    app.overlay = None;
+    app.local("trigger add alarm literal alert bell").unwrap();
+    select_rule_target(&mut app, Some("alpha"), Some("hero"));
+    assert!(app.sessions.is_empty());
+    let world = Panes::new(&app.store, Some("alpha"), None).unwrap();
+    let hero = Panes::new(&app.store, Some("alpha"), Some("hero")).unwrap();
+    let other = Panes::new(&app.store, Some("beta"), None).unwrap();
+    assert_eq!(hero.expand("at guard").unwrap(), "attack guard");
+    assert_eq!(hero.edit_triggers()[0].name, "alarm");
+    assert_eq!(
+        hero.macro_command_for_key("alt-g").as_deref(),
+        Some("at guard")
+    );
+    assert!(world.edit_triggers().is_empty());
+    assert!(world.effective_macros().is_empty());
+    assert!(other.effective_aliases().is_empty());
+    assert!(other.effective_triggers().is_empty());
+    assert!(other.effective_macros().is_empty());
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn macro_shortcut_expands_alias_and_preserves_draft() {
+    let (mut app, _rx, root) = test_app();
+    app.quick("127.0.0.1:1").unwrap();
+    let session = app.current().unwrap();
+    let (tx, rx) = mpsc::sync_channel(2);
+    session.tx = tx;
+    session.connected = true;
+    session.panes.command("alias add at attack $*").unwrap();
+    session.panes.command("macro add alt-g at guard").unwrap();
+    session.editor.set_text("unfinished");
+    let keys = app.controls.feed_raw(b"\x1bg", false);
+    app.keys(keys);
+    assert!(
+        matches!(rx.try_recv(),Ok(Command::Send(bytes)) if bytes==Telnet::encode_command("attack guard"))
+    );
+    assert_eq!(app.editor().text(), "unfinished");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn connected_session_can_manage_another_profiles_rules() {
+    let (mut app, _rx, root) = test_app();
+    for command in [
+        "world add alpha Alpha localhost 1",
+        "character add alpha hero Hero hero",
+        "world add beta Beta localhost 2",
+        "character add beta mage Mage mage",
+    ] {
+        profiles::manage(&app.store, command).unwrap();
+    }
+    app.quick("127.0.0.1:1").unwrap();
+    let panes = Panes::new(&app.store, Some("alpha"), Some("hero")).unwrap();
+    let session = app.current().unwrap();
+    session.panes = panes;
+    session.connected = true;
+    session.editor.set_text("unfinished");
+    session.panes.command("alias add at attack $*").unwrap();
+    let session_id = session.id;
+
+    app.menu("Automation");
+    open_form(&mut app, "Rule scope");
+    select_rule_target(&mut app, Some("beta"), Some("mage"));
+    assert_eq!(app.overlay.as_ref().unwrap().title, "Automation");
+    for (name, values) in [
+        ("Add alias", ["at", "assault $*"]),
+        ("Add macro", ["alt-g", "at guard"]),
+    ] {
+        open_form(&mut app, name);
+        for value in values {
+            app.key(Key::Paste(value.into())).unwrap();
+            app.key(action("tab")).unwrap();
+        }
+        app.key(action("enter")).unwrap();
+    }
+    app.local("trigger add alarm literal alert bell").unwrap();
+    open_form(&mut app, "List aliases");
+    app.key(action("enter")).unwrap();
+    assert_eq!(app.overlay.as_ref().unwrap().title, "Edit alias");
+    // Change the template in the edit form.
+    app.key(action("tab")).unwrap();
+    app.key(action("end")).unwrap();
+    app.key(Key::Paste(" now".into())).unwrap();
+    app.key(action("tab")).unwrap();
+    app.key(action("enter")).unwrap();
+
+    app.key(action("esc")).unwrap();
+    open_form(&mut app, "List macros");
+    app.key(action("enter")).unwrap();
+    assert_eq!(app.overlay.as_ref().unwrap().title, "Edit macro");
+    for key in ["tab", "end"] {
+        app.key(action(key)).unwrap();
+    }
+    app.key(Key::Paste(" now".into())).unwrap();
+    for key in ["tab", "enter", "esc"] {
+        app.key(action(key)).unwrap();
+    }
+    open_form(&mut app, "List triggers");
+    app.key(action("enter")).unwrap();
+    assert_eq!(app.overlay.as_ref().unwrap().title, "Edit trigger");
+    for key in ["tab", "tab", "end"] {
+        app.key(action(key)).unwrap();
+    }
+    app.key(Key::Paste(" now".into())).unwrap();
+    for key in ["tab", "tab", "enter"] {
+        app.key(action(key)).unwrap();
+    }
+
+    let mage = Panes::new(&app.store, Some("beta"), Some("mage")).unwrap();
+    assert_eq!(mage.expand("at guard").unwrap(), "assault guard now");
+    assert_eq!(
+        mage.macro_command_for_key("alt-g").as_deref(),
+        Some("at guard now")
+    );
+    assert_eq!(mage.edit_triggers()[0].name, "alarm");
+    assert!(
+        matches!(&mage.edit_triggers()[0].pattern, mushr::automation::TriggerPattern::Literal(p) if p == "alert now")
+    );
+    let session = app.current().unwrap();
+    assert_eq!(session.id, session_id);
+    assert!(session.connected);
+    assert_eq!(session.editor.text(), "unfinished");
+    assert_eq!(session.panes.expand("at guard").unwrap(), "attack guard");
+    assert!(session.panes.effective_macros().is_empty());
+    assert!(session.panes.effective_triggers().is_empty());
+
+    // A global change made through the other profile's scope picker must
+    // refresh the active session's inherited rules without replacing it.
+    app.overlay = None;
+    app.menu("Automation");
+    open_form(&mut app, "Rule scope");
+    select_rule_target(&mut app, None, None);
+    open_form(&mut app, "Add alias");
+    for value in ["globaltest", "look $*"] {
+        app.key(Key::Paste(value.into())).unwrap();
+        app.key(action("tab")).unwrap();
+    }
+    app.key(action("enter")).unwrap();
+    open_form(&mut app, "Add alias");
+    for value in ["at", "global attack $*"] {
+        app.key(Key::Paste(value.into())).unwrap();
+        app.key(action("tab")).unwrap();
+    }
+    app.key(action("enter")).unwrap();
+    let session = app.current().unwrap();
+    assert_eq!(session.id, session_id);
+    assert_eq!(session.editor.text(), "unfinished");
+    assert_eq!(
+        session.panes.expand("globaltest room").unwrap(),
+        "look room"
+    );
+    assert_eq!(session.panes.expand("at guard").unwrap(), "attack guard");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn automation_lists_copy_and_move_rules_using_the_target_tree() {
+    for (list, command, kind) in [
+        ("List aliases", "alias add test look $*", "alias"),
+        (
+            "List triggers",
+            "trigger add test literal alert bell",
+            "trigger",
+        ),
+        ("List macros", "macro add f12 look", "macro"),
+    ] {
+        let (mut app, _rx, root) = test_app();
+        for command in [
+            "world add alpha Alpha localhost 1",
+            "character add alpha hero Hero hero",
+            "world add beta Beta localhost 2",
+        ] {
+            profiles::manage(&app.store, command).unwrap();
+        }
+        app.menu("Automation");
+        open_form(&mut app, "Rule scope");
+        select_rule_target(&mut app, Some("alpha"), None);
+        app.rule_panes_mut().unwrap().command(command).unwrap();
+        open_form(&mut app, list);
+
+        // Cancel leaves the source untouched and returns to the list.
+        let list_title = app.overlay.as_ref().unwrap().title.clone();
+        app.key(Key::Text('c')).unwrap();
+        app.key(action("esc")).unwrap();
+        assert_eq!(app.overlay.as_ref().unwrap().title, list_title);
+
+        app.key(Key::Text('c')).unwrap();
+        select_rule_target(&mut app, Some("beta"), None);
+        assert_eq!(app.overlay.as_ref().unwrap().title, list_title);
+        let source = Panes::new(&app.store, Some("alpha"), None).unwrap();
+        let destination = Panes::new(&app.store, Some("beta"), None).unwrap();
+        let count = |p: &Panes| match kind {
+            "alias" => p.edit_aliases().len(),
+            "trigger" => p.edit_triggers().len(),
+            _ => p.edit_macros().len(),
+        };
+        assert_eq!(count(&source), 1);
+        assert_eq!(count(&destination), 1);
+
+        // A collision and a same-scope transfer must leave both rules intact.
+        for (world, character) in [(Some("beta"), None), (Some("alpha"), None)] {
+            app.key(Key::Text('m')).unwrap();
+            let choice = app
+                .overlay
+                .as_ref()
+                .unwrap()
+                .items
+                .iter()
+                .find_map(|(_, choice)| match choice {
+                    Choice::RuleTarget(_, w, c, _)
+                        if w.as_deref() == world && c.as_deref() == character =>
+                    {
+                        Some(choice.clone())
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            assert!(app.choose(choice).is_err());
+            app.key(action("esc")).unwrap();
+            assert_eq!(app.overlay.as_ref().unwrap().title, list_title);
+        }
+
+        app.key(Key::Text('c')).unwrap();
+        select_rule_target(&mut app, None, None);
+        let global = Panes::new(&app.store, None, None).unwrap();
+        assert_eq!(count(&global), 1);
+
+        app.key(Key::Text('m')).unwrap();
+        select_rule_target(&mut app, Some("alpha"), Some("hero"));
+        assert_eq!(app.overlay.as_ref().unwrap().title, list_title);
+        let source = Panes::new(&app.store, Some("alpha"), None).unwrap();
+        let character = Panes::new(&app.store, Some("alpha"), Some("hero")).unwrap();
+        let destination = Panes::new(&app.store, Some("beta"), None).unwrap();
+        assert_eq!(count(&source), 0);
+        assert_eq!(count(&character), 1);
+        assert_eq!(count(&destination), 1);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}

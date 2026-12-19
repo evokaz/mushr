@@ -98,6 +98,25 @@ with tempfile.TemporaryDirectory() as home, socket.socket() as listener:
             key(b"at goblin\r")
             actual = receive_command(connection)
             assert actual == b"attack goblin\r\n", actual
+            # Edit another character while this socket stays open.
+            key(b"/world add beta Beta localhost 1\r")
+            wait_for(b"world added")
+            key(b"/character add beta mage Mage mage\r")
+            wait_for(b"character added")
+            open_automation()
+            select_action(0)
+            wait_for(b"World", b"Beta", "└─ Mage".encode(), b"Global")
+            select_action(1)
+            wait_for(b"List aliases", b"Beta / Mage")
+            select_action(2)
+            wait_for(b"Add alias", b"Template", b"Beta / Mage")
+            key(b"at\tassault $*\t\r")
+            wait_for(b"alias at saved")
+            for label in [b"Choose a world", b"List aliases", b"Connected for automation"]:
+                key(b"\x1b")
+                wait_for(label)
+            key(b"at guard\r")
+            assert receive_command(connection) == b"attack guard\r\n"
             open_automation()
             select_action(5)  # Add trigger
             wait_for(b"Add trigger", b"Pattern", b"Actions")
@@ -142,6 +161,23 @@ with tempfile.TemporaryDirectory() as home, socket.socket() as listener:
             assert receive_command(connection) == b"attack dragon\r\n"
             connection.sendall(b"Another page\r\n")
             wait_for(b"Pages", "│ Another page │".encode(), b"\x07", "┌─".encode(), "└─".encode())
+            # Transfer the live session's trigger using the same profile tree.
+            key(b"/trigger list\r")
+            wait_for(b"Triggers for this scope", b"c Copy", b"m Move")
+            key(b"c")
+            wait_for(b"Copy trigger", b"Beta", "└─ Mage".encode(), b"Global")
+            select_action(0)
+            wait_for(b"page copied", b"Beta")
+            key(b"m")
+            wait_for(b"Move trigger", b"Beta", b"Mage")
+            select_action(0)
+            wait_for(b"already exists")
+            select_action(1)
+            wait_for(b"page moved", b"Beta / Mage", b"No triggers yet")
+            key(b"\x1b")
+            wait_for(b"Reconnected for automation")
+            key(b"at guard\r")
+            assert receive_command(connection) == b"attack guard\r\n"
     finally:
         stop(proc)
 
