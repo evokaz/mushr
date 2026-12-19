@@ -27,7 +27,8 @@ mod backup;
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum Appearance {
-    Current(u8, bool, u16, u16, u16),
+    Current(u8, bool, u16, u16, u16, bool, bool, bool),
+    InputWidth(u8, bool, u16, u16, u16),
     OutputWidth(u8, bool, u16, u16),
     InputHeight(u8, bool, u16),
     Original(u8, bool),
@@ -352,15 +353,16 @@ impl ConfigStore {
         )
     }
 
-    pub fn load_appearance(&self) -> (u8, bool, u16, u16, u16) {
+    pub fn load_appearance(&self) -> (u8, bool, u16, u16, u16, bool, bool, bool) {
         use Appearance::*;
-        let (theme, status, height, output, input) =
+        let (theme, status, height, output, input, online, idle, typed) =
             match read_json(&self.paths.root.join("appearance.json")) {
-                Ok(Current(t, s, h, o, i)) => (t, s, h, o, i),
-                Ok(OutputWidth(t, s, h, o)) => (t, s, h, o, 80),
-                Ok(InputHeight(t, s, h)) => (t, s, h, 80, 80),
-                Ok(Original(t, s)) => (t, s, 1, 80, 80),
-                Err(_) => (36, true, 1, 80, 80),
+                Ok(Current(t, s, h, o, i, a, b, c)) => (t, s, h, o, i, a, b, c),
+                Ok(InputWidth(t, s, h, o, i)) => (t, s, h, o, i, true, true, true),
+                Ok(OutputWidth(t, s, h, o)) => (t, s, h, o, 80, true, true, true),
+                Ok(InputHeight(t, s, h)) => (t, s, h, 80, 80, true, true, true),
+                Ok(Original(t, s)) => (t, s, 1, 80, 80, true, true, true),
+                Err(_) => (36, true, 1, 80, 80, true, true, true),
             };
         (
             theme,
@@ -368,6 +370,9 @@ impl ConfigStore {
             height.clamp(1, 20),
             output.max(2),
             input.max(2),
+            online,
+            idle,
+            typed,
         )
     }
 
@@ -655,6 +660,28 @@ mod tests {
         ));
         let _ = fs::remove_dir_all(&path);
         path
+    }
+
+    #[test]
+    fn appearance_preserves_legacy_values_and_defaults_counters() {
+        let root = test_directory("legacy-appearance");
+        fs::create_dir_all(&root).unwrap();
+        let store = ConfigStore::new(ConfigPaths::new(&root));
+        fs::write(root.join("appearance.json"), "[32,false,3,100,90]").unwrap();
+        assert_eq!(
+            store.load_appearance(),
+            (32, false, 3, 100, 90, true, true, true)
+        );
+        fs::write(
+            root.join("appearance.json"),
+            "[32,false,3,100,90,false,true,false]",
+        )
+        .unwrap();
+        assert_eq!(
+            store.load_appearance(),
+            (32, false, 3, 100, 90, false, true, false)
+        );
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]

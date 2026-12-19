@@ -52,6 +52,9 @@ const EXTRA: &[Entry] = &[
     ("Input width", "input width <columns>"),
     ("Output width", "output width <columns>"),
     ("Toggle status", "status"),
+    ("Show or hide Online", "online [on|off]"),
+    ("Show or hide Idle", "idle [on|off]"),
+    ("Show or hide Typed", "typed [on|off]"),
     ("Quit", "quit"),
 ];
 
@@ -188,6 +191,13 @@ fn character_completions(app: &App, value: &str) -> Option<Vec<String>> {
 
 fn argument_values(app: &App, words: &[String]) -> Option<Vec<String>> {
     match words {
+        [cmd]
+            if ["online", "idle", "typed"]
+                .iter()
+                .any(|name| cmd.eq_ignore_ascii_case(name)) =>
+        {
+            Some(["on", "off"].map(str::to_owned).to_vec())
+        }
         [cmd] if cmd.eq_ignore_ascii_case("connect") || cmd.eq_ignore_ascii_case("protocols") => {
             Some(world_completions(app))
         }
@@ -383,6 +393,25 @@ impl App {
             }
             "reconnect" => self.reconnect()?,
             "status" => self.action("Toggle status")?,
+            "online" | "idle" | "typed" => {
+                let current = match command {
+                    "online" => self.show_online,
+                    "idle" => self.show_idle,
+                    _ => self.show_typed,
+                };
+                let visible = match args.trim().to_ascii_lowercase().as_str() {
+                    "" => !current,
+                    "on" => true,
+                    "off" => false,
+                    _ => return Err(format!("Use /{command} [on|off]")),
+                };
+                match command {
+                    "online" => self.show_online = visible,
+                    "idle" => self.show_idle = visible,
+                    _ => self.show_typed = visible,
+                }
+                self.save_appearance()?;
+            }
             "input height" | "input width" | "output width" => {
                 if args.is_empty() {
                     self.choose(Choice::Form(label, template))?;

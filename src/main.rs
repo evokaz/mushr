@@ -54,6 +54,8 @@ struct Session {
     tx: SyncSender<Command>,
     connected: bool,
     last_send: Instant,
+    connected_at: Instant,
+    last_submit: Instant,
     echo: bool,
     hidden: bool,
     secret: String,
@@ -96,6 +98,7 @@ impl Session {
             self.panes.expand(&raw)?
         };
         self.send(&out)?;
+        self.last_submit = self.last_send;
         if sensitive || self.player.redact(&out) != out {
             if !raw.is_empty() {
                 self.secret = raw.clone();
@@ -204,6 +207,9 @@ struct App {
     size: (u16, u16),
     theme: u8,
     show_status: bool,
+    show_online: bool,
+    show_idle: bool,
+    show_typed: bool,
     input_height: u16,
     output_width: u16,
     input_width: u16,
@@ -284,6 +290,9 @@ impl App {
             self.input_height,
             self.output_width,
             self.input_width,
+            self.show_online,
+            self.show_idle,
+            self.show_typed,
         ) = self.store.load_appearance();
         self.controls = Controls::new(&self.store)?;
         Ok(())
@@ -331,6 +340,9 @@ impl App {
                 self.input_height,
                 self.output_width,
                 self.input_width,
+                self.show_online,
+                self.show_idle,
+                self.show_typed,
             ),
             false,
         )
@@ -578,6 +590,8 @@ impl App {
             tx,
             connected: false,
             last_send: Instant::now(),
+            connected_at: Instant::now(),
+            last_submit: Instant::now(),
             echo: false,
             hidden: false,
             secret: String::new(),
@@ -623,6 +637,8 @@ impl App {
             Event::Connected(_) => {
                 s.connected = true;
                 s.last_send = Instant::now();
+                s.connected_at = s.last_send;
+                s.last_submit = s.last_send;
                 s.info = "Connected".into();
                 let commands = s.player.connected();
                 s.login(commands)
@@ -678,6 +694,9 @@ fn main() -> io::Result<()> {
         input_height: appearance.2,
         output_width: appearance.3,
         input_width: appearance.4,
+        show_online: appearance.5,
+        show_idle: appearance.6,
+        show_typed: appearance.7,
         input_divider_drag: None,
     };
     let argument = std::env::args().nth(1);
@@ -707,6 +726,7 @@ fn main() -> io::Result<()> {
     let mut capture = None;
     let mut dirty = true;
     let mut last = Instant::now();
+    let mut displayed_times = None;
     while !app.quit && !mushr::terminal::termination_requested() {
         let size = Terminal::size();
         if size != app.size {
@@ -732,6 +752,11 @@ fn main() -> io::Result<()> {
             && let Some(s) = app.sessions.get_mut(app.active)
         {
             dirty |= s.panes.tick_copy(Instant::now());
+        }
+        let times = app.counter_times();
+        if times != displayed_times {
+            displayed_times = times;
+            dirty = true;
         }
         if capture != Some(app.controls.mouse_enabled()) {
             Terminal::set_mouse_enabled(app.controls.mouse_enabled())?;

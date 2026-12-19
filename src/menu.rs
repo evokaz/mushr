@@ -1979,6 +1979,17 @@ fn destructive(s: &str) -> bool {
         .any(|a| s.to_lowercase().contains(a))
 }
 impl Session {
+    fn typed_words(&self) -> usize {
+        let draft = self.editor.text();
+        if self.sensitive()
+            || (draft.starts_with('/') && !draft.starts_with("//"))
+            || self.player.redact(draft) != draft
+        {
+            return 0;
+        }
+        draft.split_whitespace().count()
+    }
+
     fn label(&self) -> String {
         let mut s = self.profile.world.name.clone();
         if let Some(c) = &self.profile.character {
@@ -2005,6 +2016,59 @@ impl App {
             .get(self.active)?
             .panes
             .command_history_rect(self.size.0 as usize, self.output_size().1 as usize)
+    }
+
+    pub(super) fn counter_times(&self) -> Option<(u64, u64)> {
+        let s = self.sessions.get(self.active)?;
+        if !self.show_status || !s.connected || self.overlay.is_some() || s.panes.copying() {
+            return None;
+        }
+        let now = Instant::now();
+        Some((
+            if self.show_online {
+                now.duration_since(s.connected_at).as_secs()
+            } else {
+                0
+            },
+            if self.show_idle {
+                now.duration_since(s.last_submit).as_secs()
+            } else {
+                0
+            },
+        ))
+    }
+
+    fn status_separator(&self, status: &str, width: usize) -> String {
+        let Some((online, idle)) = self.counter_times() else {
+            return input_separator(status, width);
+        };
+        let mut counters = Vec::new();
+        if self.show_online {
+            counters.push(format!("Online {}", elapsed_label(online)));
+        }
+        if self.show_idle {
+            counters.push(format!("Idle {}", elapsed_label(idle)));
+        }
+        if self.show_typed {
+            counters.push(format!(
+                "Typed {}",
+                self.sessions[self.active].typed_words()
+            ));
+        }
+        // Keep notices readable and omit whole counters on narrow screens.
+        let left = if self.notice.is_empty() {
+            status.trim().width().min(28)
+        } else {
+            status.trim().width()
+        };
+        while !counters.is_empty() {
+            let right = format!(" {} ─", counters.join(" │ "));
+            if left + 4 + right.width() <= width {
+                return input_separator(status, width - right.width()) + &right;
+            }
+            counters.pop();
+        }
+        input_separator(status, width)
     }
 
     pub(super) fn frame(&self) -> (Vec<String>, Option<(usize, usize)>) {
@@ -2366,9 +2430,18 @@ impl App {
         rows[status_row] = if fullscreen {
             format!("{accent}{}\x1b[0m", clip(&status, w))
         } else {
-            format!("{accent}{}\x1b[0m", input_separator(&status, w))
+            format!("{accent}{}\x1b[0m", self.status_separator(&status, w))
         };
         (rows, cursor)
+    }
+}
+
+fn elapsed_label(seconds: u64) -> String {
+    let minutes = seconds / 60;
+    if minutes < 60 {
+        format!("{minutes:02}:{:02}", seconds % 60)
+    } else {
+        format!("{}:{:02}:{:02}", minutes / 60, minutes % 60, seconds % 60)
     }
 }
 
@@ -2650,6 +2723,9 @@ mod tests {
             size: (90, 25),
             theme: 36,
             show_status: true,
+            show_online: true,
+            show_idle: true,
+            show_typed: true,
             input_height: 1,
             output_width: 80,
             input_width: 80,
@@ -2663,6 +2739,66 @@ mod tests {
     }
 
     #[test]
+    fn counters_track_manual_world_input_and_fit_the_separator() {
+        let (mut app, _events, root) = test_app();
+        app.quick("127.0.0.1:1").unwrap();
+        let id = app.sessions[0].id;
+        let (tx, _commands) = mpsc::sync_channel(10);
+        app.sessions[0].tx = tx;
+        app.event(Event::Connected(id));
+        let s = &mut app.sessions[0];
+        s.connected_at -= Duration::from_secs(3661);
+        s.last_submit -= Duration::from_secs(65);
+        let before = s.last_submit;
+        s.send("automatic keepalive").unwrap();
+        assert_eq!(s.last_submit, before);
+        assert_eq!(s.typed_words(), 0);
+        s.editor.set_text("/world list");
+        assert_eq!(s.typed_words(), 0);
+        s.editor.set_text("say   hello 世界");
+        assert_eq!(s.typed_words(), 3);
+        s.submit().unwrap();
+        assert!(s.last_submit > before);
+        s.hidden = true;
+        s.editor.set_text("private text");
+        assert_eq!(s.typed_words(), 0);
+        s.submit().unwrap();
+        assert_eq!(s.typed_words(), 0);
+        assert_eq!(elapsed_label(3661), "1:01:01");
+        assert_eq!(elapsed_label(65), "01:05");
+        let row = app.status_separator("Connected  │  界  │  Log on", 80);
+        assert_eq!(row.width(), 80);
+        assert!(row.contains("Log on"));
+        assert!(row.contains("Online ") && row.contains("Idle "));
+        assert!(row.ends_with("Typed 0 ─"));
+        app.local("idle off").unwrap();
+        let rows = app.frame().0;
+        let divider = &rows[rows.len() - 2];
+        assert!(divider.contains("Online ") && divider.contains("Typed 0"));
+        assert!(!divider.contains("Idle "));
+        for ch in "hi  w".chars() {
+            app.key(Key::Text(ch)).unwrap();
+        }
+        assert!(app.frame().0[rows.len() - 2].contains("Typed 2"));
+        app.key(action("backspace")).unwrap();
+        assert!(app.frame().0[rows.len() - 2].contains("Typed 1"));
+        app.key(action("enter")).unwrap();
+        assert!(app.frame().0[rows.len() - 2].contains("Typed 0"));
+        app.editor().set_text("another draft");
+        assert!(app.frame().0[rows.len() - 2].contains("Typed 2"));
+        app.editor().clear();
+        assert!(app.frame().0[rows.len() - 2].contains("Typed 0"));
+        for width in 0..100 {
+            assert_eq!(app.status_separator("界界界", width).width(), width);
+        }
+        app.event(Event::Closed(id, "Closed".into()));
+        assert!(app.counter_times().is_none());
+        app.event(Event::Connected(id));
+        assert_eq!(app.sessions[0].typed_words(), 0);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn copy_keys_leave_the_command_draft_alone() {
         let (mut app, _rx, root) = test_app();
         let profile = Profile {
@@ -2671,7 +2807,9 @@ mod tests {
         };
         let (tx, _) = mpsc::sync_channel(1);
         app.sessions.push(Session {
-            last_send: std::time::Instant::now(),
+            last_send: Instant::now(),
+            connected_at: Instant::now(),
+            last_submit: Instant::now(),
             id: 1,
             target: SessionTarget::World {
                 world_id: "local".into(),
@@ -2903,8 +3041,8 @@ mod tests {
         assert_eq!(app.output_width, 100);
         let saved = std::fs::read(root.join("appearance.json")).unwrap();
         assert_eq!(
-            serde_json::from_slice::<(u8, bool, u16, u16, u16)>(&saved).unwrap(),
-            (36, true, 1, 100, 80)
+            serde_json::from_slice::<(u8, bool, u16, u16, u16, bool, bool, bool)>(&saved).unwrap(),
+            (36, true, 1, 100, 80, true, true, true)
         );
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -2918,8 +3056,8 @@ mod tests {
         assert!(app.set_input_width("0").is_err());
         let saved = std::fs::read(root.join("appearance.json")).unwrap();
         assert_eq!(
-            serde_json::from_slice::<(u8, bool, u16, u16, u16)>(&saved).unwrap(),
-            (36, true, 3, 80, 10)
+            serde_json::from_slice::<(u8, bool, u16, u16, u16, bool, bool, bool)>(&saved).unwrap(),
+            (36, true, 3, 80, 10, true, true, true)
         );
         app.offline.set_text("hello 界界");
         let (rows, cursor) = app.frame();
@@ -2945,8 +3083,8 @@ mod tests {
         assert_eq!(app.output_size(), (90, 20));
         let saved = std::fs::read(root.join("appearance.json")).unwrap();
         assert_eq!(
-            serde_json::from_slice::<(u8, bool, u16, u16, u16)>(&saved).unwrap(),
-            (36, true, 3, 80, 80)
+            serde_json::from_slice::<(u8, bool, u16, u16, u16, bool, bool, bool)>(&saved).unwrap(),
+            (36, true, 3, 80, 80, true, true, true)
         );
         assert!(submit(&mut app, "/input height 0").is_err());
         assert_eq!(app.input_height, 3);
@@ -3016,8 +3154,8 @@ mod tests {
         assert_eq!(app.input_divider_drag, None);
         let saved = std::fs::read(&appearance).unwrap();
         assert_eq!(
-            serde_json::from_slice::<(u8, bool, u16, u16, u16)>(&saved).unwrap(),
-            (36, true, 5, 80, 80)
+            serde_json::from_slice::<(u8, bool, u16, u16, u16, bool, bool, bool)>(&saved).unwrap(),
+            (36, true, 5, 80, 80, true, true, true)
         );
 
         // Release at the top of the screen and motion beyond the bottom clamp safely.

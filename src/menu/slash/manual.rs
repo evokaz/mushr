@@ -26,7 +26,7 @@ Automation
 /automation  /scope  /alias  /trigger  /macro  /save  /reload
 
 Appearance and controls
-/settings  /appearance  /theme  /status  /input  /output  /bind  /unbind  /reset  /mouse
+/settings  /appearance  /theme  /status  /online  /idle  /typed  /input  /output  /bind  /unbind  /reset  /mouse
 
 Getting around
 /menu  /commands  /help  /quit"#;
@@ -182,6 +182,15 @@ fn description(command: &str) -> &'static str {
         "appearance" => "Open display settings for colors, text width and input height.",
         "theme" => "Choose the accent color used in the interface. Example: /theme green",
         "status" => "Show or hide the status line above the editor.",
+        "online" => {
+            "Show or hide the Online connection timer. Use /online on or /online off, or omit the argument to toggle."
+        }
+        "idle" => {
+            "Show or hide the Idle timer since the last manual submission. Use /idle on or /idle off, or omit the argument to toggle."
+        }
+        "typed" => {
+            "Show or hide the Typed word count. Use /typed on or /typed off, or omit the argument to toggle."
+        }
         "input height" => {
             "Reserve 1 to 20 rows for typing. Longer lines wrap when you use multiple rows. Example: /input height 3"
         }

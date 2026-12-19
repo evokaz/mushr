@@ -65,9 +65,12 @@ Tab also completes arguments from your saved profiles and the active connection.
 | Manage panes | `/pane split v Pages`, `/pane next`, `/pane history`, `/scroll live` |
 | Automate | `/alias add at attack $*`, `/trigger add pages literal "pages you:" move:Pages bell`, `/trigger list` |
 | Customize | `/theme green`, `/status`, `/input height 3`, `/bind alt-m menu`, `/mouse off` |
+| Show or hide counters | `/online on`, `/idle off`, `/typed` |
 | Open menus or exit | `/menu`, `/worlds`, `/settings`, `/help`, `/help connect`, `/quit` |
 
 Command names ignore case. Arguments retain their case and need quotes around values containing spaces. Leave arguments out to open the corresponding form. For example, `/pane split` prompts for the direction and optional name. A complete slash command such as `/world delete Town` or `/quit` runs immediately. Without a target, `/world delete` and `/character delete` open a picker and ask for confirmation. Use `/world edit Town` to open a prefilled form or `/world edit` to pick a world first. Menu deletions and F10 still ask for confirmation. With automatic login enabled, connecting or reconnecting from the menu or command line sends credentials without a separate prompt. Use `/character password` to open the masked form. Press F11 in the password field to show or hide your entry. Confirming saves it as plaintext on disk. Any inline arguments to this command are discarded.
+
+Online shows time connected, Idle shows time since the last manual submission, and Typed counts only the words currently in the editor. It updates as you type and returns to zero when you submit or clear the line. Local slash commands are excluded. Each counter can be toggled with its slash command or set explicitly with `on` or `off`. Visibility is saved across restarts. Hidden input is excluded from Typed.
 
 In normal input, only a slash in the first position starts a local command. Unknown commands stay in the editor for correction. Use `//who` to send literal `/who` without alias expansion. Hidden input (F11, `/hide`, or a password prompt) sends the entire line unchanged, including any leading slashes.
 

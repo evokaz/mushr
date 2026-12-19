@@ -2,6 +2,25 @@ use super::tests::{action, test_app};
 use super::*;
 
 #[test]
+fn counter_commands_toggle_independently_and_save() {
+    let (mut app, _rx, root) = test_app();
+    app.local("online off").unwrap();
+    app.local("idle").unwrap();
+    assert!(!app.show_online);
+    assert!(!app.show_idle);
+    assert!(app.show_typed);
+    app.local("typed OFF").unwrap();
+    assert!(!app.show_typed);
+    assert!(app.local("typed invalid").is_err());
+    app.local("online ON").unwrap();
+    let (_, _, _, _, _, online, idle, typed) = app.store.load_appearance();
+    assert_eq!((online, idle, typed), (true, false, false));
+    app.local("typed").unwrap();
+    assert!(app.show_typed);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
 fn control_arrows_switch_connections_in_tab_order() {
     let (mut app, _rx, root) = test_app();
     for port in [1, 2, 3] {
