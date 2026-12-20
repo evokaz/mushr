@@ -100,6 +100,9 @@ fn description(command: &str) -> &'static str {
         }
         "pane swap" => "Exchange the focused pane’s position with the named pane.",
         "pane reset" => "Restore the default pane layout. For shortcut defaults use /reset.",
+        "pane unread" => {
+            "Show or hide the unread separator in all panes. Example: /pane unread off"
+        }
         "pane limit" => {
             "Set how many lines each pane retains for scrolling back. Example: /pane limit 10000"
         }

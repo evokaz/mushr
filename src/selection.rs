@@ -51,6 +51,7 @@ impl Row {
 #[derive(Clone, Debug)]
 pub(super) struct Selection {
     rows: Vec<Row>,
+    pub(super) separator_row: Option<usize>,
     anchor: (usize, usize),
     cursor: (usize, usize),
     linewise: bool,
@@ -68,6 +69,7 @@ impl Selection {
             .collect();
         let mut selection = Self {
             rows,
+            separator_row: None,
             anchor: (0, 0),
             cursor: (0, 0),
             linewise: false,
@@ -138,7 +140,7 @@ impl Selection {
         self.rows
             .iter()
             .enumerate()
-            .filter(|(i, _)| *i >= start.0 && *i <= end.0)
+            .filter(|(i, _)| *i >= start.0 && *i <= end.0 && Some(*i) != self.separator_row)
             .map(|(i, row)| {
                 let row = row.glyphs();
                 let content_end = row

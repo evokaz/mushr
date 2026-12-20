@@ -11,6 +11,14 @@ pub(super) fn initial(template: &str, panes: &Panes) -> Option<String> {
             }
             .into(),
         ),
+        "pane unread <on|off>" => Some(
+            if panes.separator_enabled() {
+                "on"
+            } else {
+                "off"
+            }
+            .into(),
+        ),
         "pane limit <lines>" => Some(panes.scrollback_limit().to_string()),
         _ => None,
     }

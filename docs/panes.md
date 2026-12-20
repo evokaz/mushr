@@ -160,6 +160,18 @@ and view settings automatically. When a trigger opens a new pane, the layout
 is saved immediately, even if scrollback persistence is off. Use Save pane
 settings to save explicitly.
 
+A separator marks the first unread line in each pane, including the main pane.
+It marks output received while you're reading older text, using a different
+pane or connection, or away from a terminal that reports focus changes.
+Returning to the terminal window or connection keeps the reading point visible.
+Click the pane, move pane focus to it, or scroll to the latest output to clear
+the separator. The mouse wheel scrolls the pane under the pointer without
+moving keyboard focus, so the next unread message gets a fresh separator.
+
+Use **F2 → Panes → Unread separator** or `/pane unread off`
+to hide separators while keeping unread counts. Use `/pane unread on` to
+restore them. This preference is saved with the pane layout.
+
 Page Up and Page Down scroll the focused pane. Use `/scroll live` to return to
 live output. F5 toggles a live view below the focused pane's scrollback.
 F4 opens searchable command history in the lower half of the main pane when

@@ -41,6 +41,7 @@ pub const MENU: &[(&str, &str)] = &[
     ("Add macro", "macro add <key> <command>"),
     ("Swap panes", "pane swap <name>"),
     ("Reset layout", "pane reset"),
+    ("Unread separator", "pane unread <on|off>"),
     ("Timestamps", "timestamps <on|off>"),
     ("Scrollback", "pane limit <lines>"),
     ("Split pane", "pane split <h|v> [name]"),
@@ -85,9 +86,11 @@ pub struct Panes {
     active: String,
     input: InputBuffer,
 
+    background: bool,
     unread: BTreeMap<String, usize>,
     titles: BTreeMap<String, String>,
     hidden: BTreeMap<String, bool>,
+    separator_disabled: bool,
     timestamps: bool,
     history_views: BTreeSet<String>,
     origins: BTreeMap<String, TextOrigin>,
@@ -137,9 +140,11 @@ impl Panes {
             active,
             input: InputBuffer::with_history_capacity(history_limit),
 
+            background: false,
             unread: BTreeMap::new(),
             titles: metadata.titles,
             hidden: metadata.hidden,
+            separator_disabled: metadata.separator_disabled,
             timestamps: metadata.timestamps,
             history_views: metadata.history_views,
             origins: metadata.origins,
@@ -313,6 +318,9 @@ impl Panes {
             "global"
         }
     }
+    pub fn separator_enabled(&self) -> bool {
+        !self.separator_disabled
+    }
     pub fn timestamps_enabled(&self) -> bool {
         self.timestamps
     }
@@ -380,6 +388,9 @@ impl Panes {
     pub fn title(&self, pane: &str) -> Option<&str> {
         self.titles.get(pane).map(String::as_str)
     }
+    pub fn set_background(&mut self, background: bool) {
+        self.background = background;
+    }
     pub fn unread(&self, pane: &str) -> usize {
         self.unread.get(pane).copied().unwrap_or(0)
     }
@@ -403,17 +414,7 @@ impl Panes {
     pub fn line_with_log(&mut self, cells: Vec<Cell>) -> ((bool, bool), String) {
         let raw = cells_to_raw(&cells);
         let result = self.router_mut().route_ansi(&raw);
-        self.ensure_trigger_panes(&result.spawns);
-        for pane in result
-            .spawns
-            .iter()
-            .map(String::as_str)
-            .chain(result.main_visible.then_some("main"))
-        {
-            if pane != self.active || self.scrollback(pane).is_some_and(|s| s.offset() > 0) {
-                *self.unread.entry(pane.into()).or_default() += 1;
-            }
-        }
+        self.record_output(&result);
         let logged = if result.highlights.is_empty() {
             let mut raw = raw;
             if cells.last().is_some_and(|cell| !cell.style.is_empty()) {
@@ -424,6 +425,25 @@ impl Panes {
             highlighted_cells_to_raw(&cells, &result.highlights)
         };
         ((result.bells > 0, result.activity), logged)
+    }
+    fn record_output(&mut self, result: &crate::routing::RouteResult) {
+        self.ensure_trigger_panes(&result.spawns);
+        for pane in result
+            .spawns
+            .iter()
+            .map(String::as_str)
+            .chain(result.main_visible.then_some("main"))
+        {
+            // Keep the first unread line fixed across a window or tab return
+            // until the user explicitly focuses the pane or catches up.
+            if self.background
+                || pane != self.active
+                || self.unread.contains_key(pane)
+                || self.scrollback(pane).is_some_and(|s| s.offset() > 0)
+            {
+                *self.unread.entry(pane.into()).or_default() += 1;
+            }
+        }
     }
     pub fn gmcp(&mut self, package: &str, payload: &str) -> (bool, bool) {
         let text = format!("{package} {payload}");
@@ -448,7 +468,7 @@ impl Panes {
         });
         if routed {
             let result = self.router_mut().route_ansi(&text);
-            self.ensure_trigger_panes(&result.spawns);
+            self.record_output(&result);
         }
         (bell, activity)
     }
@@ -710,6 +730,10 @@ self.scrollback_limit=parts[2].parse::<usize>().ok().filter(|n|*n>0).ok_or("Ente
                 self.hidden.remove(pane);
                 Ok(format!("{pane} docked {}", parts[3]))
             }
+            Some("unread") if parts.len() == 3 => {
+                self.separator_disabled = !parse_bool(&parts[2])?;
+                Ok(format!("Unread separator {}", parts[2]))
+            }
             Some("swap") if parts.len()==3&&self.layout.contains(&parts[2])=>{
 if let Some(root)=self.layout.root_mut(){swap(root,&self.active,&parts[2])}
 Ok("Swapped".into())},
@@ -722,6 +746,7 @@ Ok("Swapped".into())},
             }
             Some("remove") if parts.len() == 3 => {
  if parts[2]=="main"||self.registry.effective(self.world.as_deref(),self.character.as_deref()).triggers.iter().flat_map(|t|&t.actions).any(|a|matches!(a,TriggerAction::CopyTo(s)|TriggerAction::MoveTo(s) if s==&parts[2])){return Err("Cannot delete main or a pane referenced by a trigger".into())}
+            self.clear_unread(&parts[2]);
             self.origins.remove(&parts[2]);self.router_mut().remove_spawn(&parts[2]);self.hidden.remove(&parts[2]);self.history_views.remove(&parts[2]);self.titles.remove(&parts[2]);self.layout.remove(&parts[2]).map_err(|e| e.to_string())?;
 self.next();
  Ok(parts[2].clone()) }
@@ -750,7 +775,7 @@ self.layout.resize_split(&self.active, ratio).map_err(|e| e.to_string())?;
  self.next();
 Ok(self.active.clone()) }
             Some("list") => Ok(self.layout.pane_ids().map(str::to_owned).collect::<Vec<_>>().join(" ")),
-            _ => Err("pane syntax: pane origin <name> <top|bottom> | pane dock <name> <left|right|above|below> | pane split <h|v> [name] | pane remove <name> | pane hide <name> | pane reopen <name> | pane title <name> <title> | pane move <name> | pane resize <ratio> | pane history | pane next | pane list".into()),
+            _ => Err("pane syntax: pane unread <on|off> | pane origin <name> <top|bottom> | pane dock <name> <left|right|above|below> | pane split <h|v> [name] | pane remove <name> | pane hide <name> | pane reopen <name> | pane title <name> <title> | pane move <name> | pane resize <ratio> | pane history | pane next | pane list".into()),
         }
     }
 
@@ -958,6 +983,7 @@ Ok(self.active.clone()) }
     }
     fn reset_state(&mut self) {
         self.active = "main".into();
+        self.clear_unread("main");
         self.layout = Layout::single("main");
         self.hidden.clear();
         self.titles.clear();
@@ -1006,6 +1032,7 @@ Ok(self.active.clone()) }
             hidden: self.hidden.clone(),
             history_views: self.history_views.clone(),
             origins: self.origins.clone(),
+            separator_disabled: self.separator_disabled,
             timestamps: self.timestamps,
             scrollback_limit: Some(self.scrollback_limit),
         };
@@ -1125,6 +1152,8 @@ pub(crate) struct PaneMetadata {
     hidden: BTreeMap<String, bool>,
     #[serde(default)]
     history_views: BTreeSet<String>,
+    #[serde(default)]
+    separator_disabled: bool,
     #[serde(default)]
     timestamps: bool,
     #[serde(default)]

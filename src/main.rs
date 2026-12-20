@@ -198,6 +198,7 @@ struct App {
     controls: Controls,
     sessions: Vec<Session>,
     active: usize,
+    terminal_focused: bool,
     next_id: usize,
     tx: SyncSender<Event>,
     overlay: Option<Overlay>,
@@ -633,6 +634,8 @@ impl App {
         else {
             return;
         };
+        s.panes
+            .set_background(index != self.active || !self.terminal_focused);
         match event {
             Event::Connected(_) => {
                 s.connected = true;
@@ -659,6 +662,10 @@ impl App {
     }
     fn keys(&mut self, keys: Vec<Key>) {
         for key in keys {
+            if let Key::TerminalFocus(focused) = key {
+                self.terminal_focused = focused;
+                continue;
+            }
             self.notice.clear();
             if let Err(e) = self.key(key) {
                 self.notice = e
@@ -682,6 +689,7 @@ fn main() -> io::Result<()> {
         controls,
         sessions: vec![],
         active: 0,
+        terminal_focused: true,
         next_id: 0,
         tx: tx.clone(),
         overlay: None,

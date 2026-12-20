@@ -14,6 +14,7 @@ pub enum Key {
     Text(char),
     Shortcut(String),
     Paste(String),
+    TerminalFocus(bool),
     Mouse(usize, usize, u16, bool),
     Action(String),
 }
@@ -250,6 +251,11 @@ impl Controls {
             }
             if self.pending.is_empty() {
                 break;
+            }
+            if let [0x1b, b'[', focus @ (b'I' | b'O'), ..] = self.pending.as_slice() {
+                result.push(Key::TerminalFocus(*focus == b'I'));
+                self.pending.drain(..3);
+                continue;
             }
             if self.pending[0] == 0x1b {
                 match decode_escape(&self.pending, timeout) {

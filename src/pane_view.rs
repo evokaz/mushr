@@ -37,9 +37,15 @@ impl CopyView {
         // Scrollback offsets count logical lines. Map the displayed bottom to
         // a wrapped row once, then keep both ends of a selection in that space.
         let mut end = 0;
+        let mut separator_row = None;
         if let Some(lines) = panes.scrollback(&self.pane) {
+            let separator = panes.separator_index(&self.pane);
             let offset = if self.live { 0 } else { lines.offset() };
             for (i, line) in lines.visible_at(usize::MAX, 0).enumerate() {
+                if separator == Some(i) {
+                    separator_row = Some(rows.len());
+                    rows.push(unread_separator(w));
+                }
                 rows.extend(wrap_line(line, w, h, panes.timestamps, self.limit));
                 if i + 1 == lines.len() - offset {
                     end = rows.len();
@@ -55,8 +61,10 @@ impl CopyView {
         let top = end.saturating_sub(h);
         if end < h {
             if panes.text_origin(&self.pane) == TextOrigin::Top {
+                separator_row = separator_row.map(|i| if i >= end { i + h - end } else { i });
                 rows.splice(end..end, (end..h).map(|_| " ".repeat(w)));
             } else {
+                separator_row = separator_row.map(|i| i + h - end);
                 rows.splice(..0, (end..h).map(|_| " ".repeat(w)));
             }
         }
@@ -68,12 +76,15 @@ impl CopyView {
         let (x, y) = press.map_or((0, initial_row), |(x, y)| {
             (x - self.rect.x as usize, y - self.rect.y as usize)
         });
+        let max_top = rows.len() - h;
+        let mut text = selection::Selection::new(rows, x, top + y);
+        text.separator_row = separator_row;
         CopySelection {
             pane: self.pane.clone(),
             rect: self.rect,
-            max_top: rows.len() - h,
+            max_top,
             top,
-            text: selection::Selection::new(rows, x, top + y),
+            text,
             pressed: press,
             visible: press.is_none(),
             auto_scroll: None,
@@ -105,6 +116,15 @@ impl CopySelection {
 }
 
 impl Panes {
+    // Logical line index, independent of wrapping and the current viewport.
+    fn separator_index(&self, pane: &str) -> Option<usize> {
+        let count = self.unread(pane);
+        if count == 0 || !self.separator_enabled() {
+            return None;
+        }
+        self.scrollback(pane)?.len().checked_sub(count)
+    }
+
     pub fn start_copy(&mut self) -> bool {
         let mut state = self.copy.borrow_mut();
         state.selection = state
@@ -344,6 +364,7 @@ impl Panes {
             let offset = scroll.map_or(0, Scrollback::offset);
             let name = self.title(&pane).unwrap_or(&pane);
             let count = self.unread(&pane);
+            let separator = self.separator_index(&pane);
             let title = format!(
                 " {}{}{}",
                 name,
@@ -367,6 +388,7 @@ impl Panes {
                 let prompt = if pane == "main" { partial } else { &[] };
                 let display = PaneDisplay {
                     width: w,
+                    separator,
                     timestamps: self.timestamps,
                     limit,
                     origin: self.text_origin(&pane),
@@ -538,13 +560,12 @@ impl Panes {
         self.cancel_copy();
         let (panes, bars) = self.geometry();
         if let Some(p) = panes.iter().find(|p| contains(p.rect, x, y)) {
-            self.active = p.pane.clone();
-            self.clear_unread(&p.pane);
-            if button == 64 {
-                self.scroll(3)
-            } else if button == 65 {
-                self.scroll(-3)
+            // The wheel targets the pane under the pointer without taking focus.
+            if matches!(button, 64 | 65) {
+                self.scroll_pane(&p.pane, if button == 64 { 3 } else { -3 });
             } else if button == 0 {
+                self.active = p.pane.clone();
+                self.clear_unread(&p.pane);
                 self.drag = bars.into_iter().rev().find(|d| {
                     let r = d.rect;
                     if !contains(r, x, y) {
@@ -583,14 +604,17 @@ impl Panes {
         }
     }
     pub fn scroll(&mut self, delta: i32) {
-        if delta <= 0 {
-            self.clear_unread(&self.active.clone());
-        }
-        if let Some(s) = self.scrollback_mut(&self.active.clone()) {
+        self.scroll_pane(&self.active.clone(), delta);
+    }
+    fn scroll_pane(&mut self, pane: &str, delta: i32) {
+        if let Some(s) = self.scrollback_mut(pane) {
             match delta.cmp(&0) {
                 std::cmp::Ordering::Greater => s.scroll_up(delta as usize),
                 std::cmp::Ordering::Less => s.scroll_down(delta.unsigned_abs() as usize),
                 _ => s.live(),
+            }
+            if delta <= 0 && s.offset() == 0 {
+                self.clear_unread(pane);
             }
         }
     }
@@ -632,10 +656,22 @@ fn styled_row(label: &str, w: usize, style: &str) -> String {
 }
 #[derive(Clone, Copy)]
 struct PaneDisplay {
+    separator: Option<usize>,
     width: usize,
     timestamps: bool,
     limit: Option<usize>,
     origin: TextOrigin,
+}
+
+fn unread_separator(width: usize) -> String {
+    let label = if width >= 10 { " Unread " } else { "" };
+    let remaining = width - label.len();
+    format!(
+        "\x1b[0;36m{}{}{}\x1b[0m",
+        "─".repeat(remaining / 2),
+        label,
+        "─".repeat(remaining.div_ceil(2))
+    )
 }
 
 fn draw_lines(
@@ -647,6 +683,7 @@ fn draw_lines(
 ) {
     let PaneDisplay {
         width: w,
+        separator,
         timestamps: time,
         limit,
         origin,
@@ -658,16 +695,21 @@ fn draw_lines(
     if !prompt.is_empty() {
         append(out, &mut end, wrap(prompt, &[], w, limit, String::new()))
     }
-    for line in lines
+    for (i, line) in lines
         .visible_at(out.len(), offset)
         .collect::<Vec<_>>()
         .into_iter()
         .rev()
+        .enumerate()
     {
         if end == 0 {
             break;
         }
         append(out, &mut end, wrap_line(line, w, out.len(), time, limit));
+        if end > 0 && separator == Some(lines.len() - offset - i - 1) {
+            end -= 1;
+            out[end] = unread_separator(w);
+        }
     }
     if origin == TextOrigin::Top {
         out.rotate_left(end);
@@ -902,6 +944,93 @@ mod tests {
                 .collect(),
         );
     }
+    #[test]
+    fn unread_boundary_follows_each_pane_and_respects_saved_preference() {
+        let root = std::env::temp_dir().join(format!("mushr-unread-{}", std::process::id()));
+        let store = ConfigStore::new(ConfigPaths::new(&root));
+        let mut p = Panes::new(&store, None, None).unwrap();
+        p.command("trigger add chat literal chat copy:Chat")
+            .unwrap();
+        push(&mut p, "chat old");
+        p.command("pane move Chat").unwrap();
+        push(&mut p, "chat first");
+        push(&mut p, "chat second");
+        let view = |p: &Panes| {
+            strip_ansi(&p.render(100, 12, &[]).join(
+                "
+",
+            ))
+        };
+        let screen = view(&p);
+        assert_eq!(screen.matches("Unread").count(), 1);
+        assert!(screen.find("chat old").unwrap() < screen.find("Unread").unwrap());
+        assert!(screen.find("Unread").unwrap() < screen.find("chat first").unwrap());
+        p.next();
+        assert!(!view(&p).contains("Unread"));
+        push(&mut p, "chat third");
+        assert!(view(&p).contains("Unread"));
+        p.command("pane unread off").unwrap();
+        assert!(!view(&p).contains("Unread"));
+        assert_eq!(p.unread("Chat"), 1);
+        assert!(!Panes::new(&store, None, None).unwrap().separator_enabled());
+        p.command("pane unread on").unwrap();
+        assert!(view(&p).contains("Unread"));
+        p.command("pane move Chat").unwrap();
+        assert!(!view(&p).contains("Unread"));
+    }
+
+    #[test]
+    fn wheel_catch_up_does_not_take_focus_or_prevent_the_next_separator() {
+        let root = std::env::temp_dir().join(format!("mushr-wheel-unread-{}", std::process::id()));
+        let mut p = Panes::new(&ConfigStore::new(ConfigPaths::new(&root)), None, None).unwrap();
+        p.command("trigger add chat literal chat copy:Chat")
+            .unwrap();
+        push(&mut p, "chat old");
+        for (focus, target, x) in [("Chat", "main", 2), ("main", "Chat", 95)] {
+            p.command(&format!("pane move {focus}")).unwrap();
+            for _ in 0..3 {
+                push(&mut p, "chat new");
+                assert!(p.render(100, 12, &[]).join("").contains("Unread"));
+                p.mouse(x, 2, 64, false);
+                assert_eq!(p.unread(target), 1);
+                p.mouse(x, 2, 65, false);
+                assert_eq!(p.active(), focus);
+                assert_eq!(p.unread(target), 0);
+                assert!(!p.render(100, 12, &[]).join("").contains("Unread"));
+            }
+        }
+    }
+
+    #[test]
+    fn partial_scroll_keeps_unread_boundary_until_live() {
+        let root = std::env::temp_dir().join(format!("mushr-unread-scroll-{}", std::process::id()));
+        let mut p = Panes::new(&ConfigStore::new(ConfigPaths::new(&root)), None, None).unwrap();
+        for line in ["one", "two", "three", "four"] {
+            push(&mut p, line);
+        }
+        p.scroll(2);
+        for line in ["five", "six", "seven", "eight"] {
+            push(&mut p, line);
+        }
+        p.render(40, 12, &[]);
+        p.mouse(2, 2, 65, false);
+        assert_eq!(p.unread("main"), 4);
+        let rows = p.render(40, 12, &[]);
+        let i = rows.iter().position(|row| row.contains("Unread")).unwrap();
+        assert!(rows[i - 1].contains("four") && rows[i + 1].contains("five"));
+        assert!(p.start_copy());
+        {
+            let mut state = p.copy.borrow_mut();
+            let text = &mut state.selection.as_mut().unwrap().text;
+            text.point(0, 0);
+            assert!(text.text().ends_with("four\nf"), "{:?}", text.text());
+        }
+        p.cancel_copy();
+        p.scroll(-3);
+        assert_eq!(p.unread("main"), 0);
+        assert!(!p.render(40, 12, &[]).join("").contains("Unread"));
+    }
+
     #[test]
     fn docked_panes_share_rows_above_and_below_main() {
         let root = std::env::temp_dir().join(format!("mushr-render-rows-{}", std::process::id()));

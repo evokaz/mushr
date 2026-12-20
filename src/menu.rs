@@ -2795,6 +2795,7 @@ mod tests {
             store,
             sessions: vec![],
             active: 0,
+            terminal_focused: true,
             next_id: 0,
             tx,
             overlay: None,
@@ -2817,6 +2818,29 @@ mod tests {
     fn submit(app: &mut App, line: &str) -> Result<()> {
         app.editor().set_text(line);
         app.key(action("enter"))
+    }
+
+    #[test]
+    fn terminal_focus_cycles_preserve_the_reading_point_until_caught_up() {
+        let (mut app, _events, root) = test_app();
+        app.quick("127.0.0.1:1").unwrap();
+        let id = app.sessions[0].id;
+        for _ in 0..3 {
+            app.event(Event::Data(id, b"read\r\n".to_vec()));
+            assert_eq!(app.sessions[0].panes.unread("main"), 0);
+            app.event(Event::Input(b"\x1b[".to_vec()));
+            app.event(Event::Input(b"O".to_vec()));
+            app.event(Event::Data(id, b"away\r\n".to_vec()));
+            app.event(Event::Input(b"\x1b[I".to_vec()));
+            app.event(Event::Data(id, b"back\r\n".to_vec()));
+            let panes = &mut app.sessions[0].panes;
+            let rows = panes.render(80, 14, &[]);
+            let i = rows.iter().position(|row| row.contains("Unread")).unwrap();
+            assert!(rows[i - 1].contains("read") && rows[i + 1].contains("away"));
+            panes.scroll(-3);
+            assert_eq!(panes.unread("main"), 0);
+        }
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
