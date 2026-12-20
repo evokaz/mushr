@@ -103,6 +103,8 @@ In normal input, a leading slash reserves the line for mushr. Type `//who` to se
 - [Panes, triggers, aliases, macros and rule inheritance](docs/panes.md)
 - [Keyboard shortcuts and mouse controls](docs/controls.md)
 
+Mushr sends and expects UTF-8. It negotiates UTF-8 with servers that support Telnet CHARSET. If accented characters look garbled, check the world’s character encoding setting for your connection.
+
 Telnet negotiation includes NAWS, TTYPE, ECHO, SGA, GA and EOR handling. GMCP provides room and vitals information on compatible worlds. MCCP2 decompresses incoming traffic. Configure GMCP and MCCP2 in **Worlds → Add world** or in the selected world’s edit form. Changes apply to new connections. The `/protocols` command also remains available.
 
 Configuration lives in `~/Library/Application Support/mushr` on macOS, `$XDG_CONFIG_HOME/mushr` (default `~/.config/mushr`) on Linux and `%APPDATA%\mushr` on Windows. Close the client before editing JSON by hand. Keep credentials, logs and history private.

@@ -19,6 +19,10 @@ pub const SGA: u8 = 3;
 pub const TTYPE: u8 = 24;
 pub const EOR: u8 = 25;
 pub const NAWS: u8 = 31;
+pub const CHARSET: u8 = 42;
+const REQUEST: u8 = 1;
+const ACCEPTED: u8 = 2;
+const REJECTED: u8 = 3;
 pub const MCCP2: u8 = 86;
 pub const GMCP: u8 = 201;
 
@@ -339,12 +343,12 @@ impl Telnet {
         output
     }
     fn accept_remote(&self, option: u8) -> bool {
-        matches!(option, ECHO | SGA | EOR)
+        matches!(option, ECHO | SGA | EOR | CHARSET)
             || (option == GMCP && self.features.0)
             || (option == MCCP2 && self.features.1)
     }
     fn accept_local(&self, option: u8) -> bool {
-        matches!(option, SGA | TTYPE | NAWS) || (option == GMCP && self.features.0)
+        matches!(option, SGA | TTYPE | NAWS | CHARSET) || (option == GMCP && self.features.0)
     }
 
     fn receive_remote_will(&mut self, option: u8, accept: bool) -> Vec<u8> {
@@ -426,6 +430,11 @@ impl Telnet {
                     self.local_q[index] = QState::Yes;
                     self.local[index] = true;
                     reply.extend([IAC, WILL, option]);
+                    if option == CHARSET {
+                        reply.extend([IAC, SB, CHARSET, REQUEST]);
+                        reply.extend(b";UTF-8");
+                        reply.extend([IAC, SE]);
+                    }
                     if option == NAWS {
                         reply.extend(Self::naws(self.size.0, self.size.1));
                     }
@@ -442,6 +451,11 @@ impl Telnet {
                 } else {
                     self.local_q[index] = QState::Yes;
                     self.local[index] = true;
+                    if option == CHARSET {
+                        reply.extend([IAC, SB, CHARSET, REQUEST]);
+                        reply.extend(b";UTF-8");
+                        reply.extend([IAC, SE]);
+                    }
                     if option == NAWS {
                         reply.extend(Self::naws(self.size.0, self.size.1));
                     }
@@ -492,6 +506,26 @@ impl Telnet {
         match option {
             MCCP2 if body.is_empty() && self.remote_enabled(MCCP2) && self.mccp.is_none() => {
                 self.mccp = Some(MccpDecoder::new())
+            }
+            CHARSET if self.remote_enabled(CHARSET) && body.first() == Some(&REQUEST) => {
+                // RFC 2066 permits a translation-table marker and version before the list.
+                let offers = &body[1..];
+                let list = offers
+                    .strip_prefix(b"[TTABLE]")
+                    .map_or(offers, |rest| rest.get(1..).unwrap_or_default());
+                let utf8 = list.split_first().and_then(|(separator, names)| {
+                    names.split(|byte| byte == separator).find(|name| {
+                        name.eq_ignore_ascii_case(b"UTF-8") || name.eq_ignore_ascii_case(b"UTF8")
+                    })
+                });
+                output.reply.extend([IAC, SB, CHARSET]);
+                if let Some(name) = utf8 {
+                    output.reply.push(ACCEPTED);
+                    output.reply.extend(name);
+                } else {
+                    output.reply.push(REJECTED);
+                }
+                output.reply.extend([IAC, SE]);
             }
             TTYPE if body == [TTYPE_SEND] && self.local[TTYPE as usize] => {
                 let mut reply = vec![IAC, SB, TTYPE, TTYPE_IS];
@@ -569,6 +603,35 @@ fn append_escaped(target: &mut Vec<u8>, bytes: &[u8]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn charset_selects_utf8_and_preserves_command_bytes() {
+        let mut telnet = Telnet::default();
+        assert_eq!(telnet.feed(&[IAC, WILL, CHARSET]).reply, [IAC, DO, CHARSET]);
+        assert!(telnet.feed(b"\xff\xfa*\x01;ISO-8859-1;ut").reply.is_empty());
+        assert_eq!(
+            telnet.feed(b"f-8\xff\xf0").reply,
+            b"\xff\xfa*\x02utf-8\xff\xf0"
+        );
+        assert_eq!(
+            Telnet::encode_command("say éè"),
+            b"say \xc3\xa9\xc3\xa8\r\n"
+        );
+        assert_eq!(
+            telnet.feed(b"\xff\xfa*\x01 ASCII\xff\xf0").reply,
+            b"\xff\xfa*\x03\xff\xf0"
+        );
+    }
+
+    #[test]
+    fn charset_requests_utf8_once_when_invited() {
+        let mut telnet = Telnet::default();
+        assert_eq!(
+            telnet.feed(&[IAC, DO, CHARSET]).reply,
+            b"\xff\xfb*\xff\xfa*\x01;UTF-8\xff\xf0"
+        );
+        assert!(telnet.feed(&[IAC, DO, CHARSET]).reply.is_empty());
+    }
+
     #[test]
     fn fragmented_negotiation_is_idempotent() {
         let mut telnet = Telnet::default();
