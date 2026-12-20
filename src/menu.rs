@@ -327,7 +327,7 @@ impl App {
             .find(|(r, _)| r.name == name)
             && *origin != panes.edit_scope()
         {
-            return Err(format!("Switch Rule scope to {origin} to edit this alias"));
+            return Err(format!("Choose the {origin} scope to edit this alias"));
         }
         Ok(())
     }
@@ -421,9 +421,7 @@ impl App {
             .find(|(r, _)| r.name == name)
             && *origin != panes.edit_scope()
         {
-            return Err(format!(
-                "Switch Rule scope to {origin} to edit this trigger"
-            ));
+            return Err(format!("Choose the {origin} scope to edit this trigger"));
         }
         Ok(())
     }
@@ -519,8 +517,8 @@ impl App {
                     ]);
                 }
                 for &(l, c) in panes::MENU {
-                    // Keep the command registered for /pane limit and completion.
-                    if c == "pane limit <lines>" {
+                    // Keep slash-only commands registered for completion.
+                    if c == "pane limit <lines>" || c.starts_with("scope ") {
                         continue;
                     }
                     if automation_command(c) == (name == "Automation") {
@@ -634,24 +632,17 @@ impl App {
 
     fn choose(&mut self, c: Choice) -> Result<()> {
         use Choice::*;
-        if matches!(&c, Form(_, t) if t.starts_with("scope ")) {
-            // Reuse the parent picker, preserving its selection and back stack.
-            if self
-                .overlay
-                .as_ref()
-                .and_then(|o| o.back.as_ref())
-                .is_some_and(|o| o.rules.is_some())
-            {
-                return self.choose(Back);
-            }
-            return self.pick_rule_target(TargetAction::Open(c));
-        }
-        if let Form(_, template) | Run(template, _) = &c
-            && automation_command(template)
-            && self.rule_panes().is_none()
+        if matches!(&c, Form(_, template) if automation_command(template))
+            || matches!(&c, Run(template, _) if automation_command(template) && self.rule_panes().is_none())
         {
             return self.pick_rule_target(TargetAction::Open(c));
         }
+        self.apply_choice(c)
+    }
+
+    // A choice from the scope tree already has its target.
+    fn apply_choice(&mut self, c: Choice) -> Result<()> {
+        use Choice::*;
         match c {
             RuleTarget(label, world, character, action) => {
                 let next = match *action {
@@ -677,7 +668,7 @@ impl App {
                 if matches!(&next, Form(_, t) | Run(t, _) if t.starts_with("scope ")) {
                     self.menu("Automation");
                 } else {
-                    self.choose(next)?;
+                    self.apply_choice(next)?;
                 }
             }
             Macro(key) => self.edit_macro(&key)?,
@@ -847,7 +838,7 @@ impl App {
                             "triggers"
                         };
                         return Err(format!(
-                            "No {kind} at {} scope. Change Rule scope or add a rule.",
+                            "No {kind} at {} scope. Choose another scope or add a rule.",
                             panes.edit_scope()
                         ));
                     }
@@ -2214,24 +2205,17 @@ impl App {
                 let cursor = draw_backup_prompt(&mut rows, w, o, operation, &accent, &self.notice);
                 return (rows, Some(cursor));
             } else if let Some(form) = &o.fields {
-                rows[1] = format!("{accent}{}\x1b[0m", clip(&format!("  {}", o.title), w));
+                let title = match o.rule_target() {
+                    Some(target) => format!("  {} · {}", o.title, target.label),
+                    None => format!("  {}", o.title),
+                };
+                rows[1] = format!("{accent}{}\x1b[0m", clip(&title, w));
                 cursor = form.draw(&mut rows, w, &accent);
                 status = form.hint(&self.controls);
             } else if o.dashboard {
                 self.draw_dashboard(o, &mut rows, &accent);
                 status = if o.title == "Automation" {
-                    self.sessions.get(self.active).map_or_else(
-                        || {
-                            " Choose an action, then select a world, character or global rules"
-                                .into()
-                        },
-                        |s| {
-                            format!(
-                                " Editing {} rules · Rule scope selects another world or character",
-                                s.panes.edit_scope()
-                            )
-                        },
-                    )
+                    " Choose an action, then select a world, character or global rules".into()
                 } else {
                     format!(" {}  ·  {} actions", o.title, o.items.len())
                 };
@@ -2309,6 +2293,7 @@ impl App {
                     {
                         match action.as_ref() {
                             TargetAction::Transfer { moving, .. } => format!(" {} to {label}", if *moving { "Move" } else { "Copy" }),
+                            TargetAction::Open(Choice::Form(title, _)) => format!(" Enter · {title} · {label}"),
                             TargetAction::Open(_) => "Choose a world for all its characters, or a character for individual rules".into(),
                         }
                     } else if matches!(o.items.get(o.index), Some((_, Choice::WorldEntry(..)))) {
@@ -2451,6 +2436,7 @@ impl App {
         }
         if let Some(o) = self.overlay.as_ref()
             && o.rules.is_none()
+            && o.fields.is_none()
             && let Some(target) = o.rule_target()
         {
             status = if o.title == "Automation" {
@@ -2986,7 +2972,6 @@ mod tests {
         assert_eq!(
             groups,
             [
-                "Rules",
                 "Aliases · outgoing commands",
                 "Triggers · incoming text",
                 "Macros · keyboard commands"

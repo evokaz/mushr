@@ -54,7 +54,7 @@ impl App {
         if let Some((_, origin)) = panes.effective_macros().iter().find(|(r, _)| r.key == key)
             && *origin != panes.edit_scope()
         {
-            return Err(format!("Switch Rule scope to {origin} to edit this macro"));
+            return Err(format!("Choose the {origin} scope to edit this macro"));
         }
         Ok(())
     }

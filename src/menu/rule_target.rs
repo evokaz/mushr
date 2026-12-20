@@ -167,7 +167,39 @@ impl App {
                 ),
             ));
         }
+        let mut index = 0;
         let title = match &next {
+            TargetAction::Open(Choice::Form(title, cmd)) if !cmd.starts_with("scope ") => {
+                if let Some(panes) = self.rule_panes() {
+                    let target = panes.edit_target();
+                    if let Some(current) = items.iter().position(|(_, choice)| {
+                        matches!(choice,
+                            Choice::RuleTarget(_, w, c, _) if (w.as_deref(), c.as_deref()) == target
+                        )
+                    }) {
+                        index = current;
+                    } else if let (Some(world), character) = target {
+                        // Quick connections have no saved profile in the tree.
+                        let label = match character {
+                            Some(id) => format!("Character · {world} / {id}"),
+                            None => format!("World · {world}"),
+                        };
+                        items.insert(
+                            0,
+                            (
+                                label.clone(),
+                                Choice::RuleTarget(
+                                    label,
+                                    Some(world.into()),
+                                    character.map(str::to_owned),
+                                    Box::new(next.clone()),
+                                ),
+                            ),
+                        );
+                    }
+                }
+                format!("{title} · Choose rule scope")
+            }
             TargetAction::Open(_) => "Choose a world, character or global rules".into(),
             TargetAction::Transfer { kind, name, moving } => {
                 let verb = if *moving { "Move" } else { "Copy" };
@@ -175,6 +207,7 @@ impl App {
             }
         };
         self.overlay(&title, items);
+        self.overlay.as_mut().unwrap().index = index;
         Ok(())
     }
 }

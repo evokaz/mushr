@@ -184,6 +184,13 @@ impl Panes {
     pub fn edit_scope(&self) -> &str {
         &self.scope
     }
+    pub fn edit_target(&self) -> (Option<&str>, Option<&str>) {
+        match self.edit_scope() {
+            "character" => (self.world.as_deref(), self.character.as_deref()),
+            "world" => (self.world.as_deref(), None),
+            _ => (None, None),
+        }
+    }
     pub fn available_scopes(&self) -> &'static [&'static str] {
         if self.world.is_some() && self.character.is_some() {
             &["global", "world", "character"]

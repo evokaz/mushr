@@ -68,9 +68,10 @@ To save a transcript from the first connection, choose **F3 → Add character**,
 ## Set up automation
 
 Open **F2 → Automation** and choose **Add trigger**, **Add alias** or
-**Add macro**. While offline, select the saved world, character or Global
-scope when prompted. While connected, use **Rule scope** to edit another
-world or character without switching connections. See [automation and rule inheritance](docs/panes.md).
+**Add macro**. Select a saved world, a character or Global in the scope tree
+before entering the rule. The current scope is highlighted when available.
+The same tree opens for each List action. You can work on another scope
+without switching connections. See [automation and rule inheritance](docs/panes.md).
 In **List triggers**, **List aliases** or **List macros**, press **c** to copy
 or **m** to move a rule to another world, character or Global using the tree.
 

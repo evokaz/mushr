@@ -1,16 +1,18 @@
 # Panes and automation
 
-Use F2 → Automation to manage rules while connected or offline. While offline,
-choose **Add alias**, **Add trigger** or **Add macro**, then select a saved
-world, a character or Global when prompted.
+Use F2 → Automation to manage rules while connected or offline. Each
+**Add alias**, **Add trigger** and **Add macro** action opens the scope tree.
+Select a world for shared rules, a character beneath it for individual rules,
+or **Global** for every world. Press Enter to open the form. Saving returns
+to Automation. Esc from the form returns to the tree to choose another scope.
 
-While connected, Automation defaults to the current session’s scope. To work
-on another profile, open **F2 → Automation → Rule scope** or type `/scope`.
-Select a world to edit shared rules, a character beneath it for individual
-rules, or **Global** for every world. Use **Add** to create a rule or open
-the corresponding **List** and press Enter on a rule to edit it. The selected
-target remains in effect in that menu until you return to the tree with Esc.
-Your connection stays open, and saved changes apply to all affected sessions.
+**List triggers**, **List aliases** and **List macros** also open the scope
+tree. Press Enter to browse the selected scope and Enter on a rule to edit it.
+Esc returns to the tree, and Esc again returns to Automation. The current
+scope is highlighted when available. Preview and trigger setting actions also
+prompt for a scope. Your connection stays open, and saved changes apply to all
+affected sessions. The `/scope` command remains available
+for selecting a scope for slash commands.
 
 A character rule overrides a same-name world rule, which
 overrides a global rule. Adding a rule again replaces it.
@@ -60,8 +62,8 @@ select a world, a character beneath it, or Global in the tree. Press Enter to
 apply the transfer or Esc to cancel. A copy leaves the source rule in place.
 A move removes it after saving the destination. Transfers to the same scope
 or to a scope that already has a rule with the same name or macro key are
-rejected. To edit an inherited rule, select its original scope using
-**Rule scope** first. You can copy an inherited rule directly from the list.
+rejected. To edit an inherited rule, press Esc and select its original scope
+in the tree. You can copy an inherited rule directly from the list.
 To move it, first select the scope that owns it.
 
 Only triggers have priorities. Higher priorities run first. Ties are resolved by trigger name.

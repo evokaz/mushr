@@ -890,6 +890,7 @@ fn trigger_list_shortcuts_follow_the_selected_rule() {
     }
     app.menu("Automation");
     open_form(&mut app, "List triggers");
+    app.key(action("enter")).unwrap();
     let press = |app: &mut App, bytes: &[u8]| {
         for byte in bytes {
             let keys = app.controls.feed_raw(&[*byte], false);
@@ -945,6 +946,7 @@ fn alias_list_shortcuts_edit_and_toggle_the_selected_alias() {
             .any(|(label, _)| label == "Remove alias")
     );
     open_form(&mut app, "List aliases");
+    app.key(action("enter")).unwrap();
     let press = |app: &mut App, bytes: &[u8]| {
         let keys = app.controls.feed_raw(bytes, false);
         app.keys(keys);
@@ -1203,22 +1205,35 @@ fn connected_session_can_manage_another_profiles_rules() {
     let session_id = session.id;
 
     app.menu("Automation");
-    open_form(&mut app, "Rule scope");
-    select_rule_target(&mut app, Some("beta"), Some("mage"));
-    assert_eq!(app.overlay.as_ref().unwrap().title, "Automation");
+    assert!(
+        !app.overlay
+            .as_ref()
+            .unwrap()
+            .items
+            .iter()
+            .any(|(label, _)| label == "Rule scope")
+    );
     for (name, values) in [
         ("Add alias", ["at", "assault $*"]),
         ("Add macro", ["alt-g", "at guard"]),
     ] {
         open_form(&mut app, name);
+        let tree = app.overlay.as_ref().unwrap();
+        assert!(tree.items[tree.index].0.contains("Hero"));
+        select_rule_target(&mut app, Some("beta"), Some("mage"));
+        assert!(app.frame().0[1].contains("Beta / Mage"));
         for value in values {
             app.key(Key::Paste(value.into())).unwrap();
             app.key(action("tab")).unwrap();
         }
         app.key(action("enter")).unwrap();
     }
-    app.local("trigger add alarm literal alert bell").unwrap();
+    Panes::new(&app.store, Some("beta"), Some("mage"))
+        .unwrap()
+        .command("trigger add alarm literal alert bell")
+        .unwrap();
     open_form(&mut app, "List aliases");
+    select_rule_target(&mut app, Some("beta"), Some("mage"));
     app.key(action("enter")).unwrap();
     assert_eq!(app.overlay.as_ref().unwrap().title, "Edit alias");
     // Change the template in the edit form.
@@ -1229,7 +1244,9 @@ fn connected_session_can_manage_another_profiles_rules() {
     app.key(action("enter")).unwrap();
 
     app.key(action("esc")).unwrap();
+    app.key(action("esc")).unwrap();
     open_form(&mut app, "List macros");
+    select_rule_target(&mut app, Some("beta"), Some("mage"));
     app.key(action("enter")).unwrap();
     assert_eq!(app.overlay.as_ref().unwrap().title, "Edit macro");
     for key in ["tab", "end"] {
@@ -1239,7 +1256,9 @@ fn connected_session_can_manage_another_profiles_rules() {
     for key in ["tab", "enter", "esc"] {
         app.key(action(key)).unwrap();
     }
+    app.key(action("esc")).unwrap();
     open_form(&mut app, "List triggers");
+    select_rule_target(&mut app, Some("beta"), Some("mage"));
     app.key(action("enter")).unwrap();
     assert_eq!(app.overlay.as_ref().unwrap().title, "Edit trigger");
     for key in ["tab", "tab", "end"] {
@@ -1272,15 +1291,15 @@ fn connected_session_can_manage_another_profiles_rules() {
     // refresh the active session's inherited rules without replacing it.
     app.overlay = None;
     app.menu("Automation");
-    open_form(&mut app, "Rule scope");
-    select_rule_target(&mut app, None, None);
     open_form(&mut app, "Add alias");
+    select_rule_target(&mut app, None, None);
     for value in ["globaltest", "look $*"] {
         app.key(Key::Paste(value.into())).unwrap();
         app.key(action("tab")).unwrap();
     }
     app.key(action("enter")).unwrap();
     open_form(&mut app, "Add alias");
+    select_rule_target(&mut app, None, None);
     for value in ["at", "global attack $*"] {
         app.key(Key::Paste(value.into())).unwrap();
         app.key(action("tab")).unwrap();
@@ -1317,10 +1336,12 @@ fn automation_lists_copy_and_move_rules_using_the_target_tree() {
             profiles::manage(&app.store, command).unwrap();
         }
         app.menu("Automation");
-        open_form(&mut app, "Rule scope");
-        select_rule_target(&mut app, Some("alpha"), None);
-        app.rule_panes_mut().unwrap().command(command).unwrap();
+        Panes::new(&app.store, Some("alpha"), None)
+            .unwrap()
+            .command(command)
+            .unwrap();
         open_form(&mut app, list);
+        select_rule_target(&mut app, Some("alpha"), None);
 
         // Cancel leaves the source untouched and returns to the list.
         let list_title = app.overlay.as_ref().unwrap().title.clone();
@@ -1441,5 +1462,45 @@ fn idle_commands_follow_profile_edits_and_outbound_activity() {
     let hero = &mut app.sessions[1];
     hero.tick_idle(hero.last_send + minute * 2).unwrap();
     assert!(matches!(rx.try_recv(), Ok(Command::Send(b)) if b == Telnet::encode_command("who")));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn rule_actions_choose_scope_and_return_to_automation() {
+    let (mut app, _rx, root) = test_app();
+    profiles::manage(&app.store, "world add alpha Alpha localhost 1").unwrap();
+    profiles::manage(&app.store, "character add alpha hero Hero hero").unwrap();
+    app.menu("Automation");
+    assert!(
+        !app.overlay
+            .as_ref()
+            .unwrap()
+            .items
+            .iter()
+            .any(|(label, _)| label == "Rule scope")
+    );
+
+    for action_name in [
+        "List triggers",
+        "List aliases",
+        "List macros",
+        "Add trigger",
+        "Add alias",
+        "Add macro",
+    ] {
+        open_form(&mut app, action_name);
+        let tree = app.overlay.as_ref().unwrap();
+        assert!(tree.items.iter().any(|(label, _)| label.contains("Hero")));
+        select_rule_target(&mut app, Some("alpha"), Some("hero"));
+        assert_eq!(app.rule_panes().unwrap().edit_scope(), "character");
+        app.key(action("esc")).unwrap();
+        let tree = app.overlay.as_ref().unwrap();
+        assert!(tree.items.iter().any(|(label, _)| label.contains("Global")));
+        select_rule_target(&mut app, Some("alpha"), None);
+        assert_eq!(app.rule_panes().unwrap().edit_scope(), "world");
+        app.key(action("esc")).unwrap();
+        app.key(action("esc")).unwrap();
+        assert_eq!(app.overlay.as_ref().unwrap().title, "Automation");
+    }
     std::fs::remove_dir_all(root).unwrap();
 }

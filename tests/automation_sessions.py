@@ -82,16 +82,20 @@ with tempfile.TemporaryDirectory() as home, socket.socket() as listener:
             connection.sendall(b"Connected for automation\r\n")
             wait_for(b"Connected for automation")
             open_automation()
-            select_action(2)  # Add alias, following Rule scope and List aliases
+            select_action(1)  # Add alias
+            wait_for(b"Add alias", b"Choose rule scope")
+            key(b"\r")
             wait_for(b"Add alias", b"Name", b"Template")
             key(b"at\tattack $*\t\r")
             wait_for(b"alias at saved")
             select_action(1)  # Preview alias from the saved action list
+            wait_for(b"Preview alias", b"Choose rule scope")
+            key(b"\r")
             wait_for(b"Preview alias", b"Command")
             key(b"at goblin\t\r")
             wait_for(b"attack goblin")
             key(b"\x1b")
-            wait_for(b"List aliases")
+            wait_for(b"Automation")
             key(b"\x1b")
             wait_for(b"Connected for automation")
             time.sleep(.15)
@@ -104,21 +108,29 @@ with tempfile.TemporaryDirectory() as home, socket.socket() as listener:
             key(b"/character add beta mage Mage mage\r")
             wait_for(b"character added")
             open_automation()
-            select_action(0)
-            wait_for(b"World", b"Beta", "└─ Mage".encode(), b"Global")
+            select_action(0)  # List aliases
+            wait_for(b"List aliases", b"Choose rule scope", b"Beta", "└─ Mage".encode())
+            select_action(2)  # Beta / Mage, after the quick connection and world
+            wait_for(b"Aliases for this scope", b"Beta / Mage")
+            key(b"\x1b")
+            wait_for(b"List aliases", b"Choose rule scope")
+            key(b"\x1b")
+            wait_for(b"Automation")
+            # Open Add alias from the dashboard's action list.
             select_action(1)
-            wait_for(b"List aliases", b"Beta / Mage")
+            wait_for(b"Add alias", b"Choose rule scope", b"Beta")
             select_action(2)
             wait_for(b"Add alias", b"Template", b"Beta / Mage")
             key(b"at\tassault $*\t\r")
             wait_for(b"alias at saved")
-            for label in [b"Choose a world", b"List aliases", b"Connected for automation"]:
-                key(b"\x1b")
-                wait_for(label)
+            key(b"\x1b")
+            wait_for(b"Connected for automation")
             key(b"at guard\r")
             assert receive_command(connection) == b"attack guard\r\n"
             open_automation()
-            select_action(5)  # Add trigger
+            select_action(4)  # Add trigger
+            wait_for(b"Add trigger", b"Choose rule scope")
+            key(b"\r")
             wait_for(b"Add trigger", b"Pattern", b"Actions")
             key(b"page\t\tpage\t\r")
             wait_for(b"Trigger actions", b"Move to pane", b"Highlight match")
