@@ -181,6 +181,7 @@ pub(super) struct Drag {
     path: Vec<SplitSide>,
     rect: Rect,
     vertical: bool,
+    resized: bool,
 }
 impl Panes {
     fn geometry(&self) -> (Vec<PaneRect>, Vec<Drag>) {
@@ -257,6 +258,7 @@ impl Panes {
                     path,
                     rect,
                     vertical,
+                    resized: false,
                 });
                 self.place(first, a, left, panes, bars);
                 self.place(second, b, right, panes, bars);
@@ -513,18 +515,23 @@ impl Panes {
             return;
         }
         if release {
-            self.drag = None;
+            if self.drag.take().is_some_and(|drag| drag.resized) {
+                let _ = self.persist_layout();
+            }
             return;
         }
         if button == 32 {
-            if let Some(d) = &self.drag {
+            if let Some(d) = &mut self.drag {
                 let r = d.rect;
                 let ratio = if d.vertical {
                     (x as f32 - r.x as f32) / r.width as f32
                 } else {
                     (y as f32 - r.y as f32) / r.height as f32
                 };
-                let _ = self.layout.set_ratio(&d.path, ratio.clamp(0.05, 0.95));
+                d.resized |= self
+                    .layout
+                    .set_ratio(&d.path, ratio.clamp(0.05, 0.95))
+                    .is_ok();
             }
             return;
         }
@@ -1060,6 +1067,28 @@ mod tests {
         assert!(!p.copying());
         std::fs::remove_dir_all(root).unwrap();
     }
+    #[test]
+    fn divider_release_saves_left_and_right_spawn_widths() {
+        for (edge, start, end) in [("left", 30, 20), ("right", 70, 80)] {
+            let root =
+                std::env::temp_dir().join(format!("mushr-drag-{edge}-{}", std::process::id()));
+            let store = ConfigStore::new(ConfigPaths::new(&root));
+            let open = || Panes::new(&store, None, None).unwrap();
+            let mut p = open();
+            p.command("pane split v pages").unwrap();
+            p.command(&format!("pane dock pages {edge}")).unwrap();
+            p.render(100, 20, &[]);
+            let before = p.layout().clone();
+            p.mouse(start, 5, 0, false);
+            p.mouse(end, 5, 32, false);
+            assert_ne!(p.layout(), &before);
+            assert_eq!(open().layout(), &before);
+            p.mouse(end, 5, 0, true);
+            assert_eq!(open().layout(), p.layout());
+            std::fs::remove_dir_all(root).unwrap();
+        }
+    }
+
     #[test]
     fn nested_drag_and_live_history() {
         let root = std::env::temp_dir().join(format!("mushr-render-{}", std::process::id()));
