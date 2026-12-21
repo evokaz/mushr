@@ -93,6 +93,10 @@ impl LogOptions {
                     std::process::id()
                 )
             }
+            LogRotation::Continuous => match config.filename.as_deref() {
+                None | Some("" | "." | "..") => format!("{world}-{character}.{extension}"),
+                Some(_) => filename.replace("{date}", &utc_date_stamp()),
+            },
             LogRotation::Daily => format!("{stem}.{extension}"),
         };
         Self {
@@ -151,7 +155,12 @@ impl TranscriptLogger {
     }
 
     pub fn path_error(&self) -> Option<String> {
-        self.worker_error.lock().ok().and_then(|slot| slot.clone())
+        let stopped = self.worker.as_ref().is_none_or(JoinHandle::is_finished);
+        self.worker_error
+            .lock()
+            .ok()
+            .and_then(|slot| slot.clone())
+            .or_else(|| stopped.then(|| "log writer stopped".into()))
     }
 
     pub fn append_output(&self, output: impl Into<String>) -> io::Result<()> {
@@ -366,7 +375,7 @@ fn sanitize_literal(value: &str) -> String {
 }
 
 fn log_path(options: &LogOptions, day: &str) -> PathBuf {
-    if options.rotation == LogRotation::PerConnection {
+    if options.rotation != LogRotation::Daily {
         return options.path.clone();
     }
     let stem = options
@@ -465,6 +474,16 @@ mod tests {
     }
 
     #[test]
+    fn stopped_writer_is_detected_without_another_append() {
+        let path = temporary_path("stopped");
+        let mut logger = TranscriptLogger::start(LogOptions::new(&path)).unwrap();
+        assert_eq!(logger.path_error(), None);
+        logger.shutdown_inner().unwrap();
+        assert_eq!(logger.path_error().as_deref(), Some("log writer stopped"));
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
     fn asynchronous_writer_flushes_output_and_commands() {
         let path = temporary_path("roundtrip");
         let mut options = LogOptions::new(&path);
@@ -484,7 +503,7 @@ mod tests {
 
     #[test]
     fn connection_path_is_sanitized_and_ansi_can_be_preserved() {
-        let directory = PathBuf::from("/tmp/mushr-logs");
+        let directory = std::env::temp_dir();
         let config = LoggingConfig {
             preserve_ansi: true,
             ..LoggingConfig::default()
@@ -585,6 +604,40 @@ mod tests {
         assert!(!content.contains("secret") && !content.contains('\u{1b}'));
         assert!(content.contains("class=\"timestamp\""));
         fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn continuous_reopens_the_exact_filename_across_sessions() {
+        let path = temporary_path("continuous");
+        let dir = path.parent().unwrap();
+        for (template, expected, color) in [
+            ("{world}-{char}.html", "example-hero.html", true),
+            ("transcript.txt", "transcript.txt", false),
+            ("no-extension", "no-extension", false),
+        ] {
+            let config = LoggingConfig {
+                filename: Some(template.into()),
+                rotation: LogRotation::Continuous,
+                preserve_ansi: color,
+                timestamps: false,
+                ..LoggingConfig::default()
+            };
+            for line in ["first session", "second session"] {
+                let options = LogOptions::for_connection(dir, "example", Some("hero"), &config);
+                let logger = TranscriptLogger::start(options).unwrap();
+                logger.append_output(line).unwrap();
+                logger.shutdown().unwrap();
+            }
+            let content = fs::read_to_string(dir.join(expected)).unwrap();
+            assert!(
+                content.find("first session").unwrap() < content.find("second session").unwrap()
+            );
+            assert_eq!(
+                content.matches("<!doctype html>").count(),
+                usize::from(color)
+            );
+        }
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

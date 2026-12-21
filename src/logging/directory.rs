@@ -28,8 +28,8 @@ mod tests {
         let home = std::env::home_dir().unwrap();
         assert_eq!(expand_home(Path::new("~")).unwrap(), home);
         assert_eq!(
-            expand_home(Path::new("~/mushr-logs")).unwrap(),
-            home.join("mushr-logs")
+            expand_home(Path::new("~/example")).unwrap(),
+            home.join("example")
         );
         for name in ["~other/logs", "logs/~/today", "logs"] {
             assert_eq!(expand_home(Path::new(name)).unwrap(), Path::new(name));

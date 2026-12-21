@@ -730,7 +730,8 @@ fn apply_logging_field(
             logging.rotation = match value {
                 "daily" => crate::config::LogRotation::Daily,
                 "connection" => crate::config::LogRotation::PerConnection,
-                _ => return Err("Use daily or connection".into()),
+                "continuous" => crate::config::LogRotation::Continuous,
+                _ => return Err("Use daily, connection or continuous".into()),
             };
         }
         _ => return Err(format!("unknown logging field: {key}")),
@@ -1072,6 +1073,21 @@ impl Player {
     pub fn sensitive(&self) -> bool {
         self.login.state() == LoginState::WaitingForPassword
     }
+    pub fn has_logger(&self) -> bool {
+        self.logger.is_some()
+    }
+
+    /// Catch writer failures even when no further output is queued.
+    pub fn poll_log_error(&mut self) -> bool {
+        if let Some(error) = self.logger.as_ref().and_then(TranscriptLogger::path_error)
+            && self.last_error.as_ref() != Some(&error)
+        {
+            self.last_error = Some(error);
+            return true;
+        }
+        false
+    }
+
     pub fn last_error(&self) -> Option<&str> {
         self.last_error.as_deref()
     }

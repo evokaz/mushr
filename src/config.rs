@@ -59,6 +59,7 @@ pub enum LogRotation {
     #[default]
     PerConnection,
     Daily,
+    Continuous,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

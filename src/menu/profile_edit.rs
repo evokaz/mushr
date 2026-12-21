@@ -24,6 +24,7 @@ pub(super) fn logging_values(logging: &LoggingConfig, inherited: bool) -> Vec<St
         logging.filename.clone().unwrap_or_default(),
         match logging.rotation {
             LogRotation::Daily => "daily",
+            LogRotation::Continuous => "continuous",
             LogRotation::PerConnection => "connection",
         }
         .into(),

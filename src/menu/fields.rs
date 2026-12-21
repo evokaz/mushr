@@ -152,7 +152,7 @@ fn spec(cmd: &str) -> Option<(&'static str, Vec<Spec>)> {
             keyed("Log transcripts", "logging"),
             keyed("Directory?", "directory"),
             keyed("Filename?", "filename"),
-            keyed("Rotation (daily or connection)?", "rotation"),
+            keyed("Rotation?", "rotation"),
             keyed("Timestamps (on or off)?", "timestamps"),
             keyed("Commands (on or off)?", "commands"),
             keyed("Color (on or off)?", "ansi"),
@@ -175,7 +175,7 @@ pub(super) fn choices(template: &str, label: &str) -> Option<&'static [&'static 
             &["true", "false"]
         }
         "Auto login (true or false)?" => &["", "true", "false"],
-        "Rotation (daily or connection)?" => &["daily", "connection"],
+        "Rotation?" => &["daily", "connection", "continuous"],
         "Log transcripts" if template.starts_with("character ") => &["inherit", "off", "on"],
         "Log transcripts" => &["off", "on"],
         "Type (literal or regex)" => &["literal", "regex"],

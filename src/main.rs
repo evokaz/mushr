@@ -751,6 +751,7 @@ fn main() -> io::Result<()> {
                 s.info = message;
                 dirty = true;
             }
+            dirty |= s.player.poll_log_error();
             if let Some(msg) = s.player.tick() {
                 s.info = msg;
                 dirty = true

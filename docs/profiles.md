@@ -104,13 +104,13 @@ those settings when they move to per-world logging.
 
 ```text
 world edit ares logging=on timestamps=on commands=off ansi=off
-character edit ares hero logging=on ansi=on directory=~/mushr-logs filename="{world}-{char}-{date}.html" rotation=daily
+character edit ares hero logging=on ansi=on filename="{world}-{char}-{date}.html" rotation=daily
 settings show ares/hero
 ```
 
 For one HTML file per day, set **Filename** to `{world}-{char}-{date}.html`,
 **Rotation** to **daily** and **Color** to **on**. The second command above
-writes a file such as `~/mushr-logs/Ares-hero-2026-12-18.html`. To restore the
+writes a file such as `Ares-hero-2025-01-01.html`. To restore the
 world's settings later, use `/character edit ares hero logging=inherit`.
 
 - `{world}` uses the current world name, including spaces and capitalization.
@@ -119,19 +119,26 @@ world's settings later, use `/character edit ares hero logging=inherit`.
   connecting without a character.
 - `{date}` uses the UTC date in `YYYY-MM-DD` format.
 
+Choose **continuous** (`rotation=continuous`) to append across sessions.
+For example, with **Color** on and **Filename** set to
+`{world}-{char}.html`, each connection appends to `example-hero.html`
+for the world `example` and character `hero`. Continuous rotation keeps your
+extension and adds no suffix. Omit `{date}` to keep using the same file
+across days. If included, it expands to the connection start date.
+
 Daily rotation appends to the same file until midnight UTC. If you omit
 `{date}`, mushr adds the date before the extension. With **connection**
 rotation, `{date}` uses the connection start date and mushr adds a unique
 suffix for each connection.
 
-Leave **Directory** blank to use the client's logs folder, or enter
-`~/mushr-logs` to store transcripts under your home directory.
+Leave **Directory** blank to use the client's logs folder. A leading
+`~/` in a custom directory refers to your home directory.
 **Timestamps** adds the local date and time to each line using the system
 locale when available. HTML transcripts include trigger highlights.
 
-**Color** determines
-the file format and extension even if you enter an extension in **Filename**.
-Plain transcripts use `.log`. Open a color transcript (`.html`) in a browser
+**Color** selects HTML or plain text. With daily or connection
+rotation, HTML uses `.html` and plain text uses `.log`.
+Open a color transcript (`.html`) in a browser
 to toggle colors and recorded timestamps independently.
 
 ## Connection protocols

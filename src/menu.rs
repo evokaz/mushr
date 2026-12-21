@@ -1192,8 +1192,14 @@ impl App {
     fn reconnect(&mut self) -> Result<()> {
         let index = self.active;
         let session = self.current()?;
-        let profile = session.profile.clone();
         let target = session.target.clone();
+        let profile = match &target {
+            SessionTarget::World {
+                world_id,
+                character_id,
+            } => self.saved_profile(world_id, character_id.as_deref())?,
+            SessionTarget::Quick { .. } => session.profile.clone(),
+        };
         self.open_target(profile, target, OpenMode::Connect)?;
         let replacement = self.sessions.pop().unwrap();
         let old = std::mem::replace(&mut self.sessions[index], replacement);
@@ -2396,7 +2402,7 @@ impl App {
                     " {}  │  {}  │  {}  {}  {}",
                     s.info,
                     s.label(),
-                    if s.player.profile.world.logging.enabled {
+                    if s.connected && s.player.has_logger() {
                         "Log on"
                     } else {
                         "Log off"
@@ -2840,6 +2846,47 @@ mod tests {
             panes.scroll(-3);
             assert_eq!(panes.unread("main"), 0);
         }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn reconnect_uses_saved_character_rotation() {
+        let (mut app, _events, root) = test_app();
+        submit(&mut app, "/world add Example 127.0.0.1 1").unwrap();
+        submit(
+            &mut app,
+            "/character add Example Hero Alice logging=on filename=example.log rotation=connection",
+        )
+        .unwrap();
+        let profile = app.saved_profile("example", Some("hero")).unwrap();
+        app.open(profile).unwrap();
+        let logs = app.store.paths.logs_directory();
+        assert!(!logs.join("example.log").exists());
+        submit(&mut app, "/character edit Example Hero rotation=continuous").unwrap();
+        app.reconnect().unwrap();
+        assert!(logs.join("example.log").is_file());
+        app.reconnect().unwrap();
+        assert_eq!(std::fs::read_dir(logs).unwrap().count(), 2);
+        drop(app);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn separator_tracks_the_connection_and_live_logger() {
+        let (mut app, _events, root) = test_app();
+        app.quick("127.0.0.1:1").unwrap();
+        let mut profile = app.sessions[0].profile.clone();
+        profile.world.inherit_logging = false;
+        profile.world.logging.enabled = true;
+        let id = app.sessions[0].id;
+        app.sessions[0].player = Player::offline(&app.store, &profile).unwrap();
+        app.event(Event::Connected(id));
+        assert!(app.frame().0.join("").contains("Log off"));
+        app.sessions[0].player = Player::new(&app.store, &profile).unwrap();
+        assert!(app.frame().0.join("").contains("Log on"));
+        app.event(Event::Closed(id, "Closed".into()));
+        assert!(app.frame().0.join("").contains("Log off"));
+        drop(app);
         std::fs::remove_dir_all(root).unwrap();
     }
 
