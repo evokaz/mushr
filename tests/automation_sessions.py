@@ -168,11 +168,11 @@ with tempfile.TemporaryDirectory() as home, socket.socket() as listener:
         with listener.accept()[0] as connection:
             connection.settimeout(6)
             connection.sendall(b"Reconnected for automation\r\n")
-            wait_for(b"Reconnected for automation")
+            wait_for(b"Pages", b"Reconnected for automation")
             key(b"at dragon\r")
             assert receive_command(connection) == b"attack dragon\r\n"
             connection.sendall(b"Another page\r\n")
-            wait_for(b"Pages", "│ Another page │".encode(), b"\x07", "┌─".encode(), "└─".encode())
+            wait_for("│ Another page │".encode(), b"\x07", "┌─".encode(), "└─".encode())
             # Transfer the live session's trigger using the same profile tree.
             key(b"/trigger list\r")
             wait_for(b"Triggers for this scope", b"c Copy", b"m Move")
