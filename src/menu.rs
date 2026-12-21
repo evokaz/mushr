@@ -1275,16 +1275,8 @@ impl App {
                 }
             }
             "split" => self.current()?.panes.split_history(),
-            "pageup" | "pagedown" | "live" => {
-                let d = i32::from(self.output_size().1.saturating_sub(2).max(1));
-                self.current()?.panes.scroll(if a == "live" {
-                    0
-                } else if a == "pageup" {
-                    d
-                } else {
-                    -d
-                })
-            }
+            "pageup" | "pagedown" => self.current()?.panes.page(a == "pageup"),
+            "live" => self.current()?.panes.scroll(0),
             "up" | "down" => {
                 let width = self.size.0.min(self.input_width) as usize;
                 let multiline = self.input_rows() > 1;

@@ -30,32 +30,34 @@ struct CopySelection {
 }
 
 impl CopyView {
+    fn display(&self, panes: &Panes) -> PaneDisplay {
+        PaneDisplay {
+            width: self.rect.width as usize,
+            separator: panes.separator_index(&self.pane),
+            timestamps: panes.timestamps,
+            limit: self.limit,
+            origin: panes.text_origin(&self.pane),
+        }
+    }
+
     fn select(&self, panes: &Panes, press: Option<(usize, usize)>) -> CopySelection {
         let w = self.rect.width as usize;
         let h = self.rect.height as usize;
         let mut rows = Vec::new();
-        // Scrollback offsets count logical lines. Map the displayed bottom to
-        // a wrapped row once, then keep both ends of a selection in that space.
         let mut end = 0;
         let mut separator_row = None;
         if let Some(lines) = panes.scrollback(&self.pane) {
-            let separator = panes.separator_index(&self.pane);
-            let offset = if self.live { 0 } else { lines.offset() };
-            for (i, line) in lines.visible_at(usize::MAX, 0).enumerate() {
-                if separator == Some(i) {
+            let display = self.display(panes);
+            let (bottom, count) = PaneDisplay::bottom(lines, self.live);
+            for i in 0..=lines.len() {
+                if display.separator == Some(i) && i < lines.len() {
                     separator_row = Some(rows.len());
-                    rows.push(unread_separator(w));
                 }
-                rows.extend(wrap_line(line, w, h, panes.timestamps, self.limit));
-                if i + 1 == lines.len() - offset {
-                    end = rows.len();
+                let group = display.rows(lines, i, h, &self.prompt);
+                if i == bottom {
+                    end = rows.len() + count.min(group.len());
                 }
-            }
-            if !self.prompt.is_empty() {
-                rows.extend(wrap(&self.prompt, &[], w, self.limit, String::new()));
-                if offset == 0 {
-                    end = rows.len();
-                }
+                rows.extend(group);
             }
         }
         let top = end.saturating_sub(h);
@@ -361,7 +363,7 @@ impl Panes {
                 h
             };
             let scroll = self.scrollback(&pane);
-            let offset = scroll.map_or(0, Scrollback::offset);
+            let offset = scroll.map_or(0, |s| s.offset().max(usize::from(!s.at_live())));
             let name = self.title(&pane).unwrap_or(&pane);
             let count = self.unread(&pane);
             let separator = self.separator_index(&pane);
@@ -396,13 +398,13 @@ impl Panes {
                 draw_lines(
                     &mut output[1..=historical],
                     lines,
-                    offset,
-                    if offset == 0 && !split { prompt } else { &[] },
+                    false,
+                    if !split { prompt } else { &[] },
                     display,
                 );
                 if split {
                     output[historical + 1] = header(" Live", w, false);
-                    draw_lines(&mut output[historical + 2..h], lines, 0, prompt, display)
+                    draw_lines(&mut output[historical + 2..h], lines, true, prompt, display)
                 }
             }
             // Save layout and the redacted prompt. Snapshot history only on entry.
@@ -603,6 +605,58 @@ impl Panes {
             }
         }
     }
+    pub fn page(&mut self, up: bool) {
+        let copy = self.copy.borrow();
+        let Some(view) = copy.views.iter().find(|v| v.pane == self.active && !v.live) else {
+            return;
+        };
+        let Some(lines) = self.scrollback(&self.active) else {
+            return;
+        };
+        let h = view.rect.height as usize;
+        let display = view.display(self);
+        let (bottom, count) = lines.page_position();
+        let step = h.saturating_sub(1).max(1);
+        // Only measure nearby lines. Each contributes at least one screen row.
+        let first = if up {
+            bottom.saturating_sub(h + step)
+        } else {
+            bottom
+        };
+        let last = if up {
+            bottom
+        } else {
+            (bottom + step + 1).min(lines.len())
+        };
+        let mut total = 0;
+        let mut current = 0;
+        let mut ends = Vec::new();
+        for i in first..=last {
+            let n = display.rows(lines, i, h, &view.prompt).len();
+            if i == bottom {
+                current = total + count.min(n);
+            }
+            total += n;
+            ends.push(total);
+        }
+        let target = if up {
+            current.saturating_sub(step).max(h).min(current)
+        } else {
+            (current + step).min(total)
+        };
+        drop(copy);
+        if !up && last == lines.len() && target == total {
+            self.scroll(0);
+        } else if target != current {
+            let index = ends.partition_point(|&end| end < target);
+            let start = if index == 0 { 0 } else { ends[index - 1] };
+            let pane = self.active.clone();
+            self.scrollback_mut(&pane)
+                .unwrap()
+                .set_page_position(first + index, target - start);
+        }
+    }
+
     pub fn scroll(&mut self, delta: i32) {
         self.scroll_pane(&self.active.clone(), delta);
     }
@@ -613,7 +667,7 @@ impl Panes {
                 std::cmp::Ordering::Less => s.scroll_down(delta.unsigned_abs() as usize),
                 _ => s.live(),
             }
-            if delta <= 0 && s.offset() == 0 {
+            if delta <= 0 && s.at_live() {
                 self.clear_unread(pane);
             }
         }
@@ -621,10 +675,7 @@ impl Panes {
     pub fn split_history(&mut self) {
         if !self.history_views.remove(&self.active) {
             self.history_views.insert(self.active.clone());
-            if self
-                .scrollback(&self.active)
-                .is_some_and(|s| s.offset() == 0)
-            {
+            if self.scrollback(&self.active).is_some_and(|s| s.at_live()) {
                 self.scroll(1)
             }
         }
@@ -674,44 +725,58 @@ fn unread_separator(width: usize) -> String {
     )
 }
 
+impl PaneDisplay {
+    fn bottom(lines: &Scrollback<StyledLine>, live: bool) -> (usize, usize) {
+        if live {
+            (lines.len(), usize::MAX)
+        } else {
+            lines.page_position()
+        }
+    }
+
+    // The prompt occupies the virtual line just past the scrollback.
+    fn rows(
+        self,
+        lines: &Scrollback<StyledLine>,
+        i: usize,
+        height: usize,
+        prompt: &[Cell],
+    ) -> Vec<String> {
+        let Some(line) = lines.get(i) else {
+            return if prompt.is_empty() {
+                Vec::new()
+            } else {
+                wrap(prompt, &[], self.width, self.limit, String::new())
+            };
+        };
+        let mut rows = wrap_line(line, self.width, height, self.timestamps, self.limit);
+        if self.separator == Some(i) {
+            rows.insert(0, unread_separator(self.width));
+        }
+        rows
+    }
+}
+
 fn draw_lines(
     out: &mut [String],
     lines: &Scrollback<StyledLine>,
-    offset: usize,
+    live: bool,
     prompt: &[Cell],
     display: PaneDisplay,
 ) {
-    let PaneDisplay {
-        width: w,
-        separator,
-        timestamps: time,
-        limit,
-        origin,
-    } = display;
-    if out.is_empty() {
-        return;
-    }
+    let (bottom, count) = PaneDisplay::bottom(lines, live);
     let mut end = out.len();
-    if !prompt.is_empty() {
-        append(out, &mut end, wrap(prompt, &[], w, limit, String::new()))
-    }
-    for (i, line) in lines
-        .visible_at(out.len(), offset)
-        .collect::<Vec<_>>()
-        .into_iter()
-        .rev()
-        .enumerate()
-    {
+    for i in (0..=bottom).rev() {
         if end == 0 {
             break;
         }
-        append(out, &mut end, wrap_line(line, w, out.len(), time, limit));
-        if end > 0 && separator == Some(lines.len() - offset - i - 1) {
-            end -= 1;
-            out[end] = unread_separator(w);
+        let mut rows = display.rows(lines, i, out.len(), prompt);
+        if i == bottom {
+            rows.truncate(count);
         }
+        append(out, &mut end, rows);
     }
-    if origin == TextOrigin::Top {
+    if display.origin == TextOrigin::Top {
         out.rotate_left(end);
     }
 }
@@ -944,6 +1009,59 @@ mod tests {
                 .collect(),
         );
     }
+    #[test]
+    fn paging_overlaps_one_row_inside_a_long_message() {
+        let root = std::env::temp_dir().join(format!("mushr-pages-{}", std::process::id()));
+        let mut p = Panes::new(&ConfigStore::new(ConfigPaths::new(&root)), None, None).unwrap();
+        push(&mut p, "aaaabbbbccccddddeeeeffffgggghhhhiiiijjjj");
+        let screen = |p: &Panes| {
+            p.render_with_width(20, 5, &[], 4)[1..]
+                .iter()
+                .map(|r| strip_ansi(r).trim().to_owned())
+                .collect::<Vec<_>>()
+        };
+        let live = screen(&p);
+        assert_eq!(live, ["gggg", "hhhh", "iiii", "jjjj"]);
+        p.page(true);
+        let middle = screen(&p);
+        assert_eq!(middle, ["dddd", "eeee", "ffff", "gggg"]);
+        p.page(true);
+        p.page(true);
+        assert_eq!(screen(&p), ["aaaa", "bbbb", "cccc", "dddd"]);
+        p.page(false);
+        assert_eq!(screen(&p), middle);
+        p.page(false);
+        assert_eq!(screen(&p), live);
+        assert!(p.scrollback("main").unwrap().at_live());
+        p.page(true);
+        push(&mut p, "new");
+        assert_eq!(screen(&p), middle);
+        assert_eq!(p.unread("main"), 1);
+        p.page(false);
+        assert_eq!(screen(&p), live);
+        p.page(false);
+        assert_eq!(p.unread("main"), 0);
+        assert_eq!(screen(&p)[3], "new");
+    }
+
+    #[test]
+    fn paging_uses_only_the_history_half_of_a_split() {
+        let root = std::env::temp_dir().join(format!("mushr-split-pages-{}", std::process::id()));
+        let mut p = Panes::new(&ConfigStore::new(ConfigPaths::new(&root)), None, None).unwrap();
+        for i in 1..=20 {
+            push(&mut p, &format!("line {i}"));
+        }
+        p.split_history();
+        let before = p.render(40, 10, &[]);
+        p.page(true);
+        let after = p.render(40, 10, &[]);
+        assert_eq!(after[4], before[1]);
+        assert!(after[1].contains("line 13"));
+        assert_eq!(after[5..], before[5..]);
+        p.page(false);
+        assert_eq!(p.render(40, 10, &[]), before);
+    }
+
     #[test]
     fn unread_boundary_follows_each_pane_and_respects_saved_preference() {
         let root = std::env::temp_dir().join(format!("mushr-unread-{}", std::process::id()));

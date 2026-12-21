@@ -439,7 +439,7 @@ impl Panes {
             if self.background
                 || pane != self.active
                 || self.unread.contains_key(pane)
-                || self.scrollback(pane).is_some_and(|s| s.offset() > 0)
+                || self.scrollback(pane).is_some_and(|s| !s.at_live())
             {
                 *self.unread.entry(pane.into()).or_default() += 1;
             }
