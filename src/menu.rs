@@ -2794,6 +2794,7 @@ mod tests {
             sessions: vec![],
             active: 0,
             terminal_focused: true,
+            unread_deadline: None,
             next_id: 0,
             tx,
             overlay: None,
@@ -2844,6 +2845,66 @@ mod tests {
             panes.scroll(-3);
             assert_eq!(panes.unread("main"), 0);
         }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn focus_timeout_clears_all_panes_only_in_the_visible_session() {
+        let (mut app, _events, root) = test_app();
+        app.quick("127.0.0.1:1").unwrap();
+        app.quick("127.0.0.1:2").unwrap();
+        app.event(Event::Input(b"\x1b[O".to_vec()));
+        for index in 0..2 {
+            let session = &mut app.sessions[index];
+            session
+                .panes
+                .command("trigger add chat literal chat copy:Chat")
+                .unwrap();
+            let id = session.id;
+            app.event(Event::Data(id, b"chat away\r\n".to_vec()));
+        }
+        app.event(Event::Input(b"\x1b[I".to_vec()));
+        assert!(!app.tick_unread(Instant::now()));
+        let (_, deadline) = app.unread_deadline.unwrap();
+        assert!(!app.tick_unread(deadline - Duration::from_secs(1)));
+        app.event(Event::Input(b"\x1b[O".to_vec()));
+        assert!(!app.tick_unread(deadline));
+        app.event(Event::Input(b"\x1b[I".to_vec()));
+        assert!(!app.tick_unread(Instant::now()));
+        let (_, deadline) = app.unread_deadline.unwrap();
+        app.switch(0);
+        assert!(!app.tick_unread(deadline));
+        for session in &app.sessions {
+            assert_eq!(session.panes.unread("main"), 1);
+            assert_eq!(session.panes.unread("Chat"), 1);
+        }
+        assert!(app.tick_unread(deadline + Duration::from_secs(60)));
+        for pane in ["main", "Chat"] {
+            assert_eq!(app.sessions[0].panes.unread(pane), 0);
+            assert_eq!(app.sessions[1].panes.unread(pane), 1);
+        }
+        assert!(!app.tick_unread(deadline + Duration::from_secs(120)));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn visible_unreads_expire_without_terminal_focus_events() {
+        let (mut app, _events, root) = test_app();
+        app.quick("127.0.0.1:1").unwrap();
+        let id = app.sessions[0].id;
+        app.quick("127.0.0.1:2").unwrap();
+        app.event(Event::Data(id, b"away\r\n".to_vec()));
+        let start = Instant::now();
+        assert!(!app.tick_unread(start));
+        app.switch(0);
+        assert!(!app.tick_unread(start));
+        app.event(Event::Data(id, b"live\r\n".to_vec()));
+        assert!(!app.tick_unread(start + Duration::from_secs(59)));
+        assert_eq!(app.sessions[0].panes.unread("main"), 1);
+        assert!(app.tick_unread(start + Duration::from_secs(60)));
+        let panes = &mut app.sessions[0].panes;
+        assert_eq!(panes.unread("main"), 0);
+        assert!(!panes.render(80, 14, &[]).join("").contains("Unread"));
         std::fs::remove_dir_all(root).unwrap();
     }
 

@@ -161,13 +161,20 @@ is saved immediately, even if scrollback persistence is off. Use Save pane
 settings to save explicitly.
 
 A separator marks the first unread line in each pane, including the main pane.
-It marks output received while you're reading older text, using a different
-pane or connection, or away from a terminal that reports focus changes.
-Returning to the terminal window or connection preserves the count and
-separator. New output in the active pane at live scroll no longer adds to
-the count while the terminal has focus.
-Click the pane, move pane focus to it, or scroll to the latest output to clear
-the separator. The mouse wheel scrolls the pane under the pointer without
+While the terminal has focus, new output in the current session counts as
+read in every pane showing live output, regardless of keyboard focus.
+A pane scrolled back into history still marks new lines as unread.
+
+Output arriving in a background session or while the terminal is unfocused
+is marked unread. Returning preserves the existing count and separator.
+When the visible session has unread output, one continuous minute of terminal
+focus clears counts and separators in all its panes. This also works when you
+switch sessions without leaving the terminal. New output during that minute
+doesn't restart the timer. Switching sessions or losing focus resets the timer.
+Background sessions keep their unread markers.
+
+To clear a separator sooner, click the pane, move pane focus to it, or scroll
+to the latest output. The mouse wheel scrolls the pane under the pointer without
 moving keyboard focus, so the next unread message gets a fresh separator.
 
 If you use tmux, add `set -g focus-events on` to `~/.tmux.conf`. For a

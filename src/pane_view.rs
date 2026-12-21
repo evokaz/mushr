@@ -1070,9 +1070,15 @@ mod tests {
         p.command("trigger add chat literal chat copy:Chat")
             .unwrap();
         push(&mut p, "chat old");
+        assert!(!p.has_unread());
         p.command("pane move Chat").unwrap();
+        push(&mut p, "chat live");
+        assert!(!p.has_unread());
+        p.set_background(true);
         push(&mut p, "chat first");
         push(&mut p, "chat second");
+        p.set_background(false);
+        p.command("pane move Chat").unwrap();
         let view = |p: &Panes| {
             strip_ansi(&p.render(100, 12, &[]).join(
                 "
@@ -1085,7 +1091,12 @@ mod tests {
         assert!(screen.find("Unread").unwrap() < screen.find("chat first").unwrap());
         p.next();
         assert!(!view(&p).contains("Unread"));
+        push(&mut p, "chat live");
+        assert!(!p.has_unread());
+        p.set_background(true);
         push(&mut p, "chat third");
+        p.set_background(false);
+        p.command("pane move main").unwrap();
         assert!(view(&p).contains("Unread"));
         p.command("pane unread off").unwrap();
         assert!(!view(&p).contains("Unread"));
@@ -1107,7 +1118,10 @@ mod tests {
         for (focus, target, x) in [("Chat", "main", 2), ("main", "Chat", 95)] {
             p.command(&format!("pane move {focus}")).unwrap();
             for _ in 0..3 {
+                p.set_background(true);
                 push(&mut p, "chat new");
+                p.set_background(false);
+                p.command(&format!("pane move {focus}")).unwrap();
                 assert!(p.render(100, 12, &[]).join("").contains("Unread"));
                 p.mouse(x, 2, 64, false);
                 assert_eq!(p.unread(target), 1);

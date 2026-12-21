@@ -199,6 +199,7 @@ struct App {
     sessions: Vec<Session>,
     active: usize,
     terminal_focused: bool,
+    unread_deadline: Option<(usize, Instant)>,
     next_id: usize,
     tx: SyncSender<Event>,
     overlay: Option<Overlay>,
@@ -660,9 +661,40 @@ impl App {
             _ => {}
         }
     }
+    fn tick_unread(&mut self, now: Instant) -> bool {
+        let Some(session) = self
+            .sessions
+            .get_mut(self.active)
+            .filter(|s| self.terminal_focused && s.panes.has_unread())
+        else {
+            self.unread_deadline = None;
+            return false;
+        };
+
+        // A session can become visible without a terminal focus event.
+        // More output in the same session must not postpone the deadline.
+        match self.unread_deadline {
+            Some((id, deadline)) if id == session.id => {
+                if now < deadline {
+                    return false;
+                }
+                self.unread_deadline = None;
+                session.panes.clear_all_unread();
+                true
+            }
+            _ => {
+                self.unread_deadline = Some((session.id, now + Duration::from_secs(60)));
+                false
+            }
+        }
+    }
+
     fn keys(&mut self, keys: Vec<Key>) {
         for key in keys {
             if let Key::TerminalFocus(focused) = key {
+                if !focused {
+                    self.unread_deadline = None;
+                }
                 self.terminal_focused = focused;
                 continue;
             }
@@ -690,6 +722,7 @@ fn main() -> io::Result<()> {
         sessions: vec![],
         active: 0,
         terminal_focused: true,
+        unread_deadline: None,
         next_id: 0,
         tx: tx.clone(),
         overlay: None,
@@ -762,6 +795,7 @@ fn main() -> io::Result<()> {
         {
             dirty |= s.panes.tick_copy(Instant::now());
         }
+        dirty |= app.tick_unread(Instant::now());
         let times = app.counter_times();
         if times != displayed_times {
             displayed_times = times;

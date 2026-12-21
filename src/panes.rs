@@ -404,6 +404,12 @@ impl Panes {
     pub fn clear_unread(&mut self, pane: &str) {
         self.unread.remove(pane);
     }
+    pub fn has_unread(&self) -> bool {
+        !self.unread.is_empty()
+    }
+    pub fn clear_all_unread(&mut self) {
+        self.unread.clear();
+    }
     pub fn set_timestamps(&mut self, enabled: bool) {
         self.timestamps = enabled;
     }
@@ -441,10 +447,7 @@ impl Panes {
             .map(String::as_str)
             .chain(result.main_visible.then_some("main"))
         {
-            if self.background
-                || pane != self.active
-                || self.scrollback(pane).is_some_and(|s| !s.at_live())
-            {
+            if self.background || self.scrollback(pane).is_some_and(|s| !s.at_live()) {
                 let state = self.unread.entry(pane.into()).or_default();
                 state.count += 1;
                 state.lines_since_first += 1;
