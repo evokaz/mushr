@@ -73,6 +73,13 @@ pub enum TextOrigin {
     Bottom,
 }
 
+#[derive(Default)]
+struct Unread {
+    count: usize,
+    // Includes live output after focus returns, so the separator stays put.
+    lines_since_first: usize,
+}
+
 pub struct Panes {
     store: ConfigStore,
     world: Option<String>,
@@ -87,7 +94,7 @@ pub struct Panes {
     input: InputBuffer,
 
     background: bool,
-    unread: BTreeMap<String, usize>,
+    unread: BTreeMap<String, Unread>,
     titles: BTreeMap<String, String>,
     hidden: BTreeMap<String, bool>,
     separator_disabled: bool,
@@ -392,7 +399,7 @@ impl Panes {
         self.background = background;
     }
     pub fn unread(&self, pane: &str) -> usize {
-        self.unread.get(pane).copied().unwrap_or(0)
+        self.unread.get(pane).map_or(0, |state| state.count)
     }
     pub fn clear_unread(&mut self, pane: &str) {
         self.unread.remove(pane);
@@ -434,14 +441,15 @@ impl Panes {
             .map(String::as_str)
             .chain(result.main_visible.then_some("main"))
         {
-            // Keep the first unread line fixed across a window or tab return
-            // until the user explicitly focuses the pane or catches up.
             if self.background
                 || pane != self.active
-                || self.unread.contains_key(pane)
                 || self.scrollback(pane).is_some_and(|s| !s.at_live())
             {
-                *self.unread.entry(pane.into()).or_default() += 1;
+                let state = self.unread.entry(pane.into()).or_default();
+                state.count += 1;
+                state.lines_since_first += 1;
+            } else if let Some(state) = self.unread.get_mut(pane) {
+                state.lines_since_first += 1;
             }
         }
     }

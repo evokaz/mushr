@@ -163,10 +163,17 @@ settings to save explicitly.
 A separator marks the first unread line in each pane, including the main pane.
 It marks output received while you're reading older text, using a different
 pane or connection, or away from a terminal that reports focus changes.
-Returning to the terminal window or connection keeps the reading point visible.
+Returning to the terminal window or connection preserves the count and
+separator. New output in the active pane at live scroll no longer adds to
+the count while the terminal has focus.
 Click the pane, move pane focus to it, or scroll to the latest output to clear
 the separator. The mouse wheel scrolls the pane under the pointer without
 moving keyboard focus, so the next unread message gets a fresh separator.
+
+If you use tmux, add `set -g focus-events on` to `~/.tmux.conf`. For a
+running server, run `tmux set -g focus-events on`, then detach and reattach
+your client. The outer terminal must support focus reporting. Without focus
+events, mushr assumes the terminal has focus.
 
 Use **F2 → Panes → Unread separator** or `/pane unread off`
 to hide separators while keeping unread counts. Use `/pane unread on` to

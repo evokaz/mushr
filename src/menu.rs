@@ -2830,7 +2830,13 @@ mod tests {
             app.event(Event::Input(b"O".to_vec()));
             app.event(Event::Data(id, b"away\r\n".to_vec()));
             app.event(Event::Input(b"\x1b[I".to_vec()));
+            assert_eq!(app.sessions[0].panes.unread("main"), 1);
             app.event(Event::Data(id, b"back\r\n".to_vec()));
+            assert_eq!(app.sessions[0].panes.unread("main"), 1);
+            app.event(Event::Input(b"\x1b[O".to_vec()));
+            app.event(Event::Data(id, b"away again\r\n".to_vec()));
+            app.event(Event::Input(b"\x1b[I".to_vec()));
+            assert_eq!(app.sessions[0].panes.unread("main"), 2);
             let panes = &mut app.sessions[0].panes;
             let rows = panes.render(80, 14, &[]);
             let i = rows.iter().position(|row| row.contains("Unread")).unwrap();

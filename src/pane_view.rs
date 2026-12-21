@@ -120,11 +120,11 @@ impl CopySelection {
 impl Panes {
     // Logical line index, independent of wrapping and the current viewport.
     fn separator_index(&self, pane: &str) -> Option<usize> {
-        let count = self.unread(pane);
-        if count == 0 || !self.separator_enabled() {
+        if !self.separator_enabled() {
             return None;
         }
-        self.scrollback(pane)?.len().checked_sub(count)
+        let span = self.unread.get(pane)?.lines_since_first;
+        self.scrollback(pane)?.len().checked_sub(span)
     }
 
     pub fn start_copy(&mut self) -> bool {
